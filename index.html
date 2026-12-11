@@ -1,0 +1,1973 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ByteKMP GC 调控方案与对外接口全景</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.tailwindcss.com';document.head.appendChild(s);"></script>
+  <style>
+    :root, :root[data-theme="light"] {
+      color-scheme: light;
+      --background: #f8fafc;
+      --content: #f1f5f9;
+      --card: #ffffff;
+      --sidebar: #f1f5f9;
+      --card-border: #e2e8f0;
+      --border: #cbd5e1;
+      --foreground: #0f172a;
+      --muted-foreground: #475569;
+      --placeholder: #94a3b8;
+      --code-foreground: #1e293b;
+      --primary: #2563eb;
+      --primary-foreground: #ffffff;
+      --secondary: #e2e8f0;
+      --secondary-foreground: #0f172a;
+      --accent: #dbeafe;
+      --link: #2563eb;
+      --success: #16a34a;
+      --warning: #d97706;
+      --error: #dc2626;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        color-scheme: dark;
+        --background: #0b1120;
+        --content: #111827;
+        --card: #1e293b;
+        --sidebar: #0f172a;
+        --card-border: #334155;
+        --border: #334155;
+        --foreground: #f8fafc;
+        --muted-foreground: #94a3b8;
+        --placeholder: #64748b;
+        --code-foreground: #e2e8f0;
+        --primary: #3b82f6;
+        --primary-foreground: #ffffff;
+        --secondary: #334155;
+        --secondary-foreground: #f8fafc;
+        --accent: #1e3a8a;
+        --link: #60a5fa;
+        --success: #22c55e;
+        --warning: #f59e0b;
+        --error: #ef4444;
+      }
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --background: #0b1120;
+      --content: #111827;
+      --card: #1e293b;
+      --sidebar: #0f172a;
+      --card-border: #334155;
+      --border: #334155;
+      --foreground: #f8fafc;
+      --muted-foreground: #94a3b8;
+      --placeholder: #64748b;
+      --code-foreground: #e2e8f0;
+      --primary: #3b82f6;
+      --primary-foreground: #ffffff;
+      --secondary: #334155;
+      --secondary-foreground: #f8fafc;
+      --accent: #1e3a8a;
+      --link: #60a5fa;
+      --success: #22c55e;
+      --warning: #f59e0b;
+      --error: #ef4444;
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+      font-size: 14px;
+    }
+    .pill-success {
+      color: var(--success);
+      background-color: color-mix(in srgb, var(--success) 14%, transparent);
+      border-color: color-mix(in srgb, var(--success) 35%, transparent);
+    }
+    .pill-warning {
+      color: var(--warning);
+      background-color: color-mix(in srgb, var(--warning) 14%, transparent);
+      border-color: color-mix(in srgb, var(--warning) 35%, transparent);
+    }
+    .pill-error {
+      color: var(--error);
+      background-color: color-mix(in srgb, var(--error) 14%, transparent);
+      border-color: color-mix(in srgb, var(--error) 35%, transparent);
+    }
+    .pill-primary {
+      color: var(--primary);
+      background-color: color-mix(in srgb, var(--primary) 14%, transparent);
+      border-color: color-mix(in srgb, var(--primary) 35%, transparent);
+    }
+    .pill-muted {
+      color: var(--muted-foreground);
+      background-color: color-mix(in srgb, var(--muted-foreground) 12%, transparent);
+      border-color: var(--border);
+    }
+    .surface-tint-warning {
+      background-color: color-mix(in srgb, var(--warning) 10%, var(--card));
+      border-color: color-mix(in srgb, var(--warning) 40%, var(--border));
+    }
+    .surface-tint-primary {
+      background-color: color-mix(in srgb, var(--primary) 9%, var(--card));
+      border-color: color-mix(in srgb, var(--primary) 38%, var(--border));
+    }
+    .surface-tint-error {
+      background-color: color-mix(in srgb, var(--error) 10%, var(--card));
+      border-color: color-mix(in srgb, var(--error) 38%, var(--border));
+    }
+    .tab-active {
+      background-color: var(--primary);
+      color: var(--primary-foreground);
+      border-color: var(--primary);
+    }
+    .tab-inactive {
+      background-color: var(--card);
+      color: var(--muted-foreground);
+      border-color: var(--border);
+    }
+    .tab-inactive:hover {
+      color: var(--foreground);
+      background-color: var(--secondary);
+    }
+    .filter-active {
+      background-color: var(--primary);
+      color: var(--primary-foreground);
+      border-color: var(--primary);
+    }
+    .filter-inactive {
+      background-color: var(--content);
+      color: var(--muted-foreground);
+      border-color: var(--border);
+    }
+    .filter-inactive:hover {
+      color: var(--foreground);
+      background-color: var(--secondary);
+    }
+    .code-box {
+      background-color: var(--content);
+      color: var(--code-foreground);
+      border-color: var(--border);
+    }
+    .layer-node {
+      transition: border-color 150ms ease, background-color 150ms ease;
+    }
+    .layer-node.active-layer {
+      border-color: var(--primary);
+      background-color: color-mix(in srgb, var(--primary) 8%, var(--card));
+    }
+    .sim-node {
+      transition: all 200ms ease;
+    }
+    .no-scrollbar::-webkit-scrollbar {
+      height: 6px;
+      width: 6px;
+    }
+    .no-scrollbar::-webkit-scrollbar-thumb {
+      background-color: var(--border);
+      border-radius: 9999px;
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-4 sm:p-6">
+  <div class="max-w-7xl mx-auto space-y-5 min-w-0">
+    <!-- Header -->
+    <header class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-6 space-y-4">
+      <div class="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
+        <div class="space-y-1.5 min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium border pill-primary">
+              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v18m9-9H3m15.364-6.364L5.636 18.364m12.728 0L5.636 5.636" />
+              </svg>
+              技术架构 &amp; API 全景梳理
+            </span>
+            <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border pill-warning">
+              源码核对基线：2026-12-11
+            </span>
+          </div>
+          <h1 class="text-xl sm:text-2xl font-semibold tracking-tight text-[var(--foreground)]">
+            ByteKMP 滑动期 GC 调控方案与对外接口目录
+          </h1>
+          <p class="text-sm text-[var(--muted-foreground)] max-w-3xl leading-relaxed">
+            完整区分 ByteKMP「历史自动 SmartGC 链路」与「当前主线显式治理能力」，覆盖 Compose Runtime、Skiko、JatoXL、ArkTS SPI、KPerf/FFI、DevTools RPC 及 Kotlin/Native 运行时 5 层架构。
+          </p>
+        </div>
+
+        <!-- Version Baseline Pills & Theme Toggle -->
+        <div class="flex flex-wrap items-center gap-2 text-xs shrink-0">
+          <span class="px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--content)] font-mono text-[var(--code-foreground)]">ByteKMP develop</span>
+          <span class="px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--content)] font-mono text-[var(--code-foreground)]">Compose 1.9.3-bytekmp.44</span>
+          <span class="px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--content)] font-mono text-[var(--code-foreground)]">Skiko ohos_t_0.8.10</span>
+          <span class="px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--content)] font-mono text-[var(--code-foreground)]">K/N 2.1.21-eap-10094</span>
+          <button type="button" id="theme-toggle-btn" aria-label="切换深浅色主题"
+            class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--secondary)] text-[var(--secondary-foreground)] font-medium cursor-pointer">
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" />
+            </svg>
+            <span id="theme-toggle-label">切换深色</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- KPI Summary Cards -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-[var(--card-border)]">
+        <div class="rounded-lg border border-[var(--border)] bg-[var(--content)] p-3.5 space-y-1">
+          <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+            <span>当前主线列表默认自动抑制</span>
+            <span class="px-1.5 py-0.5 rounded border text-xs font-medium pill-warning">未启用</span>
+          </div>
+          <div class="text-base font-semibold text-[var(--foreground)]">仅监控 &amp; Trace 打点</div>
+          <p class="text-xs text-[var(--muted-foreground)]">1.9.3 主线已移除 Recomposer SmartGC 接线，ScrollWrapper 不触发 GC 抑制</p>
+        </div>
+
+        <div class="rounded-lg border border-[var(--border)] bg-[var(--content)] p-3.5 space-y-1">
+          <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+            <span>定时 GC 延后窗口对比</span>
+            <span class="px-1.5 py-0.5 rounded border text-xs font-medium pill-primary">15s / 60s</span>
+          </div>
+          <div class="text-base font-semibold text-[var(--foreground)]">SmartGC 15s · Skiko 60s</div>
+          <p class="text-xs text-[var(--muted-foreground)]">默认 10s；SmartGC 300ms 稳定空闲防抖；两种模式均保留分配超限兜底回收</p>
+        </div>
+
+        <div class="rounded-lg border border-[var(--border)] bg-[var(--content)] p-3.5 space-y-1">
+          <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+            <span>对外接口全景统计</span>
+            <span class="px-1.5 py-0.5 rounded border text-xs font-medium pill-success">25 项接口</span>
+          </div>
+          <div class="text-base font-semibold text-[var(--foreground)]">20 主线可用 · 3 置空 · 2 历史</div>
+          <p class="text-xs text-[var(--muted-foreground)]">横跨 Skiko / JatoXL / ArkTS SPI / KPerf / DevTools / K/N 底层</p>
+        </div>
+
+        <div class="rounded-lg border border-[var(--border)] bg-[var(--content)] p-3.5 space-y-1">
+          <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+            <span>kmpddpf SmartGCSession 边界</span>
+            <span class="px-1.5 py-0.5 rounded border text-xs font-medium pill-muted">仅 Android</span>
+          </div>
+          <div class="text-base font-semibold text-[var(--foreground)]">ART Heap 专属框架</div>
+          <p class="text-xs text-[var(--muted-foreground)]">仅在 androidMain 注册，面向抖音 ART 堆实验，不控制鸿蒙 K/N GC</p>
+        </div>
+      </div>
+    </header>
+
+    <!-- Navigation Tabs -->
+    <nav class="flex items-center gap-2 overflow-x-auto whitespace-nowrap pb-1 no-scrollbar" role="tablist" aria-label="视图切换">
+      <button type="button" role="tab" data-tab="arch" aria-selected="true"
+        class="tab-btn tab-active inline-flex items-center gap-2 px-4 py-2 rounded-lg border text-sm font-medium shrink-0 cursor-pointer">
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" />
+        </svg>
+        方案全景与演进
+      </button>
+      <button type="button" role="tab" data-tab="sim" aria-selected="false"
+        class="tab-btn tab-inactive inline-flex items-center gap-2 px-4 py-2 rounded-lg border text-sm font-medium shrink-0 cursor-pointer">
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
+        </svg>
+        SmartGC 状态机与策略推演
+      </button>
+      <button type="button" role="tab" data-tab="apis" aria-selected="false"
+        class="tab-btn tab-inactive inline-flex items-center gap-2 px-4 py-2 rounded-lg border text-sm font-medium shrink-0 cursor-pointer">
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
+        </svg>
+        对外接口全景目录 (25)
+      </button>
+      <button type="button" role="tab" data-tab="recipes" aria-selected="false"
+        class="tab-btn tab-inactive inline-flex items-center gap-2 px-4 py-2 rounded-lg border text-sm font-medium shrink-0 cursor-pointer">
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+        </svg>
+        接入示例与 CPF 启示
+      </button>
+    </nav>
+
+    <!-- =================================================================== -->
+    <!-- TAB 1: ARCHITECTURE & EVOLUTION                                     -->
+    <!-- =================================================================== -->
+    <section id="panel-arch" class="tab-panel space-y-5">
+      <!-- Core Conclusion Banner -->
+      <div class="rounded-xl border p-4 sm:p-5 surface-tint-warning space-y-2.5">
+        <div class="flex items-start gap-3">
+          <svg class="w-5 h-5 shrink-0 mt-0.5" style="color: var(--warning)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
+          </svg>
+          <div class="space-y-1.5 min-w-0">
+            <h2 class="text-sm sm:text-base font-semibold text-[var(--foreground)]">
+              核心结论：区分「历史自动 SmartGC 能力」与「当前 1.9.3 主线实际行为」
+            </h2>
+            <p class="text-sm text-[var(--foreground)] leading-relaxed">
+              ByteKMP 曾在历史分支（<code class="font-mono text-xs px-1.5 py-0.5 rounded bg-[var(--content)] text-[var(--code-foreground)]">ohos_t_v1.6.10</code> / <code class="font-mono text-xs px-1.5 py-0.5 rounded bg-[var(--content)] text-[var(--code-foreground)]">dev/native_draw</code> / <code class="font-mono text-xs px-1.5 py-0.5 rounded bg-[var(--content)] text-[var(--code-foreground)]">bytekmp/gray_smartgc</code> / <code class="font-mono text-xs px-1.5 py-0.5 rounded bg-[var(--content)] text-[var(--code-foreground)]">dev/202_smartgc</code>）落地过由 Compose <code class="font-mono text-xs px-1.5 py-0.5 rounded bg-[var(--content)] text-[var(--code-foreground)]">Recomposer</code> 自动驱动 K/N <code class="font-mono text-xs px-1.5 py-0.5 rounded bg-[var(--content)] text-[var(--code-foreground)]">GC.onAppStateChange</code> 的 <strong>SmartGC</strong> 链路，且当前编译器产物 <code class="font-mono text-xs px-1.5 py-0.5 rounded bg-[var(--content)] text-[var(--code-foreground)]">2.1.21-eap-10094</code> 仍保留该运行时接口。
+              但受历史线上问题影响，<strong>当前 <code class="font-mono text-xs px-1.5 py-0.5 rounded bg-[var(--content)] text-[var(--code-foreground)]">dev/v1.9.3</code>（<code class="font-mono text-xs px-1.5 py-0.5 rounded bg-[var(--content)] text-[var(--code-foreground)]">1.9.3-bytekmp.44</code>）主线已移除 Compose 自动接线</strong>，列表滑动默认不再自动抑制 GC，改由 Skiko / JatoXL / KPerf / ArkTS SPI 分层暴露显式调控与水位治理接口。
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <!-- 5-Layer Interactive Architecture -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div class="lg:col-span-7 bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--card-border)]">
+            <h2 class="text-base font-semibold text-[var(--foreground)]">五层技术栈架构（点击任意层级查看详情）</h2>
+            <span class="text-xs text-[var(--muted-foreground)]">自上而下：UI 信号 → 运行时调度</span>
+          </div>
+
+          <div id="layer-stack" class="space-y-2.5">
+            <!-- L1 -->
+            <button type="button" data-layer="L1" class="layer-node active-layer w-full text-left rounded-lg border border-[var(--border)] bg-[var(--content)] p-3.5 cursor-pointer">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="inline-flex items-center justify-center w-7 h-7 rounded-md text-xs font-mono font-semibold border pill-primary shrink-0">L1</span>
+                  <span class="font-semibold text-sm text-[var(--foreground)]">UI 滚动感知与监控层 · basic_ability/performance</span>
+                </div>
+                <span class="px-2 py-0.5 rounded-full text-xs font-medium border pill-success">主线运行（仅监控）</span>
+              </div>
+              <p class="mt-1.5 text-xs text-[var(--muted-foreground)]">
+                <code class="font-mono text-[var(--code-foreground)]">KPerfViewWrapper</code> + <code class="font-mono text-[var(--code-foreground)]">ScrollWrapper</code> 感知拖动/Fling，启停帧率与预取监控、切换 FFI Trace，未接 GC 抑制。
+              </p>
+            </button>
+
+            <div class="flex justify-center">
+              <svg class="w-4 h-4 text-[var(--muted-foreground)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14m0 0l-5-5m5 5l5-5" />
+              </svg>
+            </div>
+
+            <!-- L2 -->
+            <button type="button" data-layer="L2" class="layer-node w-full text-left rounded-lg border border-[var(--border)] bg-[var(--content)] p-3.5 cursor-pointer">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="inline-flex items-center justify-center w-7 h-7 rounded-md text-xs font-mono font-semibold border pill-warning shrink-0">L2</span>
+                  <span class="font-semibold text-sm text-[var(--foreground)]">Compose Runtime 忙闲检测层 · 历史 SmartGC 分支</span>
+                </div>
+                <span class="px-2 py-0.5 rounded-full text-xs font-medium border pill-warning">1.9.3 主线已下线</span>
+              </div>
+              <p class="mt-1.5 text-xs text-[var(--muted-foreground)]">
+                <code class="font-mono text-[var(--code-foreground)]">Recomposer.AdaptiveIdleDetector</code> 监听状态流，经 300ms 防抖报 <code class="font-mono text-[var(--code-foreground)]">Busy(1)/Idle(0)/IdleStable(2)</code> → <code class="font-mono text-[var(--code-foreground)]">handleComposeStateChange</code>。
+              </p>
+            </button>
+
+            <div class="flex justify-center">
+              <svg class="w-4 h-4 text-[var(--muted-foreground)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14m0 0l-5-5m5 5l5-5" />
+              </svg>
+            </div>
+
+            <!-- L3 -->
+            <button type="button" data-layer="L3" class="layer-node w-full text-left rounded-lg border border-[var(--border)] bg-[var(--content)] p-3.5 cursor-pointer">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="inline-flex items-center justify-center w-7 h-7 rounded-md text-xs font-mono font-semibold border pill-primary shrink-0">L3</span>
+                  <span class="font-semibold text-sm text-[var(--foreground)]">渲染引擎性能临界区层 · skiko (ohos_t_0.8.10)</span>
+                </div>
+                <span class="px-2 py-0.5 rounded-full text-xs font-medium border pill-success">主线可用（未自动接入）</span>
+              </div>
+              <p class="mt-1.5 text-xs text-[var(--muted-foreground)]">
+                <code class="font-mono text-[var(--code-foreground)]">Performance.kt</code> 提供 CAS 保护的 <code class="font-mono text-[var(--code-foreground)]">highPerformanceModeStart/End</code>，将 <code class="font-mono text-[var(--code-foreground)]">GC.regularGCInterval</code> 临时拉长至 60s。
+              </p>
+            </button>
+
+            <div class="flex justify-center">
+              <svg class="w-4 h-4 text-[var(--muted-foreground)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14m0 0l-5-5m5 5l5-5" />
+              </svg>
+            </div>
+
+            <!-- L4 -->
+            <button type="button" data-layer="L4" class="layer-node w-full text-left rounded-lg border border-[var(--border)] bg-[var(--content)] p-3.5 cursor-pointer">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="inline-flex items-center justify-center w-7 h-7 rounded-md text-xs font-mono font-semibold border pill-primary shrink-0">L4</span>
+                  <span class="font-semibold text-sm text-[var(--foreground)]">基础能力与跨虚拟机协同层 · jatoxl / perf / devtools</span>
+                </div>
+                <span class="px-2 py-0.5 rounded-full text-xs font-medium border pill-success">主线对外接口层</span>
+              </div>
+              <p class="mt-1.5 text-xs text-[var(--muted-foreground)]">
+                <code class="font-mono text-[var(--code-foreground)]">KmpRuntime</code>（K/N 调参）、<code class="font-mono text-[var(--code-foreground)]">IArktsRuntimeContext</code>（ArkTS HintGC SPI）、<code class="font-mono text-[var(--code-foreground)]">MemoryThresholdActions</code>、<code class="font-mono text-[var(--code-foreground)]">KmpRuntimeBridge</code>、<code class="font-mono text-[var(--code-foreground)]">RuntimeMemory</code> RPC；另清边界：<code class="font-mono text-[var(--code-foreground)]">kmpddpf</code> 仅限 Android ART。
+              </p>
+            </button>
+
+            <div class="flex justify-center">
+              <svg class="w-4 h-4 text-[var(--muted-foreground)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14m0 0l-5-5m5 5l5-5" />
+              </svg>
+            </div>
+
+            <!-- L5 -->
+            <button type="button" data-layer="L5" class="layer-node w-full text-left rounded-lg border border-[var(--border)] bg-[var(--content)] p-3.5 cursor-pointer">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="inline-flex items-center justify-center w-7 h-7 rounded-md text-xs font-mono font-semibold border pill-muted shrink-0">L5</span>
+                  <span class="font-semibold text-sm text-[var(--foreground)]">Kotlin/Native 运行时层 · 2.1.21-eap-10094 mm.bc</span>
+                </div>
+                <span class="px-2 py-0.5 rounded-full text-xs font-medium border pill-primary">底层符号保留</span>
+              </div>
+              <p class="mt-1.5 text-xs text-[var(--muted-foreground)]">
+                内置 <code class="font-mono text-[var(--code-foreground)]">GC.onAppStateChange(Int)</code>（Busy 将 &lt;15s 的定时 GC 拉至 15s）及标准 <code class="font-mono text-[var(--code-foreground)]">GC.regularGCInterval / targetHeapBytes / collect / schedule</code>。
+              </p>
+            </button>
+          </div>
+        </div>
+
+        <!-- Layer Detail Inspector + Incident Review -->
+        <div class="lg:col-span-5 flex flex-col gap-5">
+          <div id="layer-detail-card" class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 space-y-3 flex-1">
+            <!-- Populated dynamically by JS -->
+          </div>
+
+          <!-- Historical Incident Callout -->
+          <div class="rounded-xl border p-4 sm:p-5 surface-tint-error space-y-2.5">
+            <div class="flex items-center gap-2">
+              <svg class="w-4 h-4 shrink-0" style="color: var(--error)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+              <h3 class="text-sm font-semibold text-[var(--foreground)]">历史 SmartGC 未进 1.9.3 主线的线上复盘背景</h3>
+            </div>
+            <ul class="text-xs text-[var(--foreground)] space-y-2 list-disc pl-4 leading-relaxed">
+              <li>
+                <strong>鸿蒙小程序 ByteKMP OOM</strong>：定制 SmartGC 搬移 weakref 的顺序与 sweep 处理缺陷，导致默认对象 <code class="font-mono text-[var(--code-foreground)]">hashCode</code> 在 GC 后改变，作为 Map key 查不到原 value，生命周期同步陷入死循环并持续分配直至 OOM。
+              </li>
+              <li>
+                <strong>SmartGC 全局偶发 Crash</strong>：历史复盘记录曾因 WIP 运行时代码误上线引发偶发崩溃。因此在当前主线中，Compose 侧停用了自动接线，同时 <code class="font-mono text-[var(--code-foreground)]">KmpRuntime</code> 中的 Compact 整理接口也已全部注释置空。
+              </li>
+            </ul>
+            <div class="text-xs text-[var(--muted-foreground)] font-mono break-all pt-1 border-t border-[var(--card-border)]">
+              证据来源：ByteKMP/local_test/local_test_test/docs/historical-issue-automation-analysis.md
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3-Way Evolution Comparison Matrix -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--card-border)]">
+          <h2 class="text-base font-semibold text-[var(--foreground)]">三维演进与现状对比矩阵</h2>
+          <span class="text-xs text-[var(--muted-foreground)]">历史 SmartGC vs ByteKMP 当前主线 vs CPF-CMP 现状</span>
+        </div>
+
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-xs sm:text-sm min-w-[680px]">
+            <thead>
+              <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)]">
+                <th class="py-2.5 pr-3 font-medium w-36">对比维度</th>
+                <th class="py-2.5 px-3 font-medium">ByteKMP 历史 SmartGC 分支<br /><span class="font-mono text-xs font-normal">(1.6.10 / nd_smartgc_trigger)</span></th>
+                <th class="py-2.5 px-3 font-medium">ByteKMP 当前主线<br /><span class="font-mono text-xs font-normal">(1.9.3-bytekmp.44 / develop)</span></th>
+                <th class="py-2.5 pl-3 font-medium">CPF-CMP 当前主线<br /><span class="font-mono text-xs font-normal">(develop-1.12.2-OH / 2.4.21-OH)</span></th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-[var(--card-border)] align-top">
+              <tr>
+                <td class="py-3 pr-3 font-medium text-[var(--foreground)]">触发信号源</td>
+                <td class="py-3 px-3 text-[var(--muted-foreground)]">Compose <code class="font-mono text-xs text-[var(--code-foreground)]">Recomposer._state</code> 忙闲流 + 300ms 自适应防抖</td>
+                <td class="py-3 px-3 text-[var(--muted-foreground)]"><code class="font-mono text-xs text-[var(--code-foreground)]">ScrollWrapper</code>（仅监控/Trace）；业务可手动调用 Skiko/JatoXL</td>
+                <td class="py-3 pl-3 text-[var(--muted-foreground)]">仅指针 <code class="font-mono text-xs text-[var(--code-foreground)]">Press/Release</code>（已具备 <code class="font-mono text-xs text-[var(--code-foreground)]">ScrollGesturePerformanceHook</code> 但尚未接入 GC）</td>
+              </tr>
+              <tr>
+                <td class="py-3 pr-3 font-medium text-[var(--foreground)]">覆盖 Fling 阶段</td>
+                <td class="py-3 px-3"><span class="px-2 py-0.5 rounded border text-xs pill-success">覆盖</span><span class="block mt-1 text-xs text-[var(--muted-foreground)]">只要 Fling 驱动重组即维持 Busy</span></td>
+                <td class="py-3 px-3"><span class="px-2 py-0.5 rounded border text-xs pill-warning">默认未覆盖</span><span class="block mt-1 text-xs text-[var(--muted-foreground)]">需业务侧在滚动回调显式包裹</span></td>
+                <td class="py-3 pl-3"><span class="px-2 py-0.5 rounded border text-xs pill-error">未覆盖</span><span class="block mt-1 text-xs text-[var(--muted-foreground)]">抬手 Release 立刻 stopSuppress()</span></td>
+              </tr>
+              <tr>
+                <td class="py-3 pr-3 font-medium text-[var(--foreground)]">显式 GC 管控</td>
+                <td class="py-3 px-3 text-[var(--muted-foreground)]">未统一拦截业务显式 <code class="font-mono text-xs text-[var(--code-foreground)]">GC.collect()</code></td>
+                <td class="py-3 px-3 text-[var(--muted-foreground)]"><code class="font-mono text-xs text-[var(--code-foreground)]">MemoryThresholdActions</code> 串行后台 GC + 间隔冷却</td>
+                <td class="py-3 pl-3"><span class="px-2 py-0.5 rounded border text-xs pill-success">已有协调器</span><span class="block mt-1 text-xs text-[var(--muted-foreground)]"><code class="font-mono text-xs text-[var(--code-foreground)]">OhosGcCoordinator</code> 延后请求 + 500ms 节流</span></td>
+              </tr>
+              <tr>
+                <td class="py-3 pr-3 font-medium text-[var(--foreground)]">定时 GC 抑制</td>
+                <td class="py-3 px-3 text-[var(--muted-foreground)]">K/N 内部若间隔 &lt;15s 则拉长至 <strong>15s</strong>，空闲后恢复并按需调度</td>
+                <td class="py-3 px-3 text-[var(--muted-foreground)]">Skiko <code class="font-mono text-xs text-[var(--code-foreground)]">Performance.kt</code> 支持拉长至 <strong>60s</strong>；JatoXL 支持手动改间隔</td>
+                <td class="py-3 pl-3 text-[var(--muted-foreground)]">滑动期<strong>未调整</strong>（仅 K/N DFX 在 App 退后台时跳过定时 GC）</td>
+              </tr>
+              <tr>
+                <td class="py-3 pr-3 font-medium text-[var(--foreground)]">分配触发 GC</td>
+                <td class="py-3 px-3 text-[var(--muted-foreground)]">不硬性阻断，堆增长超阈值仍可触发防 OOM</td>
+                <td class="py-3 px-3 text-[var(--muted-foreground)]">通过 <code class="font-mono text-xs text-[var(--code-foreground)]">KmpRuntime</code> 调高 <code class="font-mono text-xs text-[var(--code-foreground)]">targetHeapBytes</code> / 系数间接缓解</td>
+                <td class="py-3 pl-3 text-[var(--muted-foreground)]">保持 CMS 默认 <code class="font-mono text-xs text-[var(--code-foreground)]">HeapGrowthController</code>，不阻断</td>
+              </tr>
+              <tr>
+                <td class="py-3 pr-3 font-medium text-[var(--foreground)]">ArkTS VM 协同</td>
+                <td class="py-3 px-3 text-[var(--muted-foreground)]">仅 K/N 堆</td>
+                <td class="py-3 px-3"><span class="px-2 py-0.5 rounded border text-xs pill-success">具备 SPI</span><span class="block mt-1 text-xs text-[var(--muted-foreground)]"><code class="font-mono text-xs text-[var(--code-foreground)]">IArktsRuntimeContext.triggerHintGC()</code> 敏感态自动跳过</span></td>
+                <td class="py-3 pl-3 text-[var(--muted-foreground)]">未耦合 ArkTS 堆 GC 抑制</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- TAB 2: INTERACTIVE SMARTGC STATE MACHINE SIMULATOR                  -->
+    <!-- =================================================================== -->
+    <section id="panel-sim" class="tab-panel hidden space-y-5">
+      <!-- Mode Selector + Action Buttons -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 space-y-4">
+        <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-3 pb-3 border-b border-[var(--card-border)]">
+          <div>
+            <h2 class="text-base font-semibold text-[var(--foreground)]">SmartGC 状态机与滑动时序交互推演</h2>
+            <p class="text-xs text-[var(--muted-foreground)] mt-0.5">
+              切换抑制策略并点击下方交互事件，观察 <code class="font-mono text-[var(--code-foreground)]">AdaptiveIdleDetector</code> 三态收敛、300ms 防抖与 K/N 三条 GC 触发路径的实时联动。
+            </p>
+          </div>
+          <button type="button" id="sim-reset-btn"
+            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--content)] hover:bg-[var(--secondary)] text-xs font-medium text-[var(--foreground)] shrink-0 cursor-pointer">
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+            重置推演
+          </button>
+        </div>
+
+        <!-- Strategy Switcher -->
+        <div class="space-y-1.5">
+          <div class="text-xs font-medium text-[var(--muted-foreground)]">1. 选择抑制策略模式</div>
+          <div class="flex flex-wrap gap-2" id="sim-mode-group">
+            <button type="button" data-mode="smartgc" class="sim-mode-btn filter-active px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer">
+              历史 SmartGC (Recomposer + onAppStateChange · 15s)
+            </button>
+            <button type="button" data-mode="skiko" class="sim-mode-btn filter-inactive px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer">
+              Skiko 高性能模式 (highPerformanceMode · 60s)
+            </button>
+            <button type="button" data-mode="default" class="sim-mode-btn filter-inactive px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer">
+              默认无抑制 (当前 1.9.3 主线默认 · 10s)
+            </button>
+          </div>
+        </div>
+
+        <!-- Event Trigger Actions -->
+        <div class="space-y-1.5">
+          <div class="text-xs font-medium text-[var(--muted-foreground)]">2. 注入手势 / 运行时事件（建议按从左到右顺序点击体验完整滑动生命周期）</div>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" data-action="drag" class="sim-action-btn px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--content)] hover:bg-[var(--secondary)] text-xs font-medium text-[var(--foreground)] cursor-pointer">
+              ① 手指按下拖动 (Drag Busy)
+            </button>
+            <button type="button" data-action="gap" class="sim-action-btn px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--content)] hover:bg-[var(--secondary)] text-xs font-medium text-[var(--foreground)] cursor-pointer">
+              ② 帧间短暂空闲 (&lt;300ms 抖动)
+            </button>
+            <button type="button" data-action="fling" class="sim-action-btn px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--content)] hover:bg-[var(--secondary)] text-xs font-medium text-[var(--foreground)] cursor-pointer">
+              ③ 松手惯性滚动 (Fling Busy)
+            </button>
+            <button type="button" data-action="stable" class="sim-action-btn px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--content)] hover:bg-[var(--secondary)] text-xs font-medium text-[var(--foreground)] cursor-pointer">
+              ④ 完全停止满 300ms (Idle Stable)
+            </button>
+            <button type="button" data-action="overflow" class="sim-action-btn px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--content)] hover:bg-[var(--secondary)] text-xs font-medium text-[var(--foreground)] cursor-pointer">
+              ⑤ 内存分配超阈值 (Heap Overflow)
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Live Telemetry + SVG State Diagram -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <!-- Left: State Machine SVG & Detector Params -->
+        <div class="lg:col-span-7 bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--card-border)]">
+            <h3 class="text-sm font-semibold text-[var(--foreground)]">AdaptiveIdleDetector 状态转移图</h3>
+            <span id="sim-badge-mode" class="px-2 py-0.5 rounded-full text-xs font-medium border pill-primary">SmartGC 模式</span>
+          </div>
+
+          <div class="overflow-x-auto">
+            <svg id="sim-svg" viewBox="0 0 640 220" class="w-full min-w-[540px] h-auto" role="img" aria-label="SmartGC 三态状态机示意图">
+              <defs>
+                <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" style="fill: var(--muted-foreground);" />
+                </marker>
+              </defs>
+
+              <!-- Node: BUSY (1) -->
+              <g id="svg-node-busy" class="sim-node">
+                <rect x="20" y="55" width="165" height="96" rx="12" stroke-width="2"
+                  style="fill: var(--content); stroke: var(--border);" />
+                <text x="102" y="84" text-anchor="middle" font-size="14" font-weight="700" style="fill: var(--foreground);">BUSY (1)</text>
+                <text x="102" y="106" text-anchor="middle" font-size="12" style="fill: var(--muted-foreground);">PendingWork / 重组中</text>
+                <text id="svg-busy-sub" x="102" y="128" text-anchor="middle" font-size="12" style="fill: var(--primary);">定时 GC → 15s</text>
+              </g>
+
+              <!-- Node: IDLE (0) -->
+              <g id="svg-node-idle" class="sim-node">
+                <rect x="238" y="55" width="165" height="96" rx="12" stroke-width="2"
+                  style="fill: var(--content); stroke: var(--border);" />
+                <text x="320" y="84" text-anchor="middle" font-size="14" font-weight="700" style="fill: var(--foreground);">IDLE (0)</text>
+                <text x="320" y="106" text-anchor="middle" font-size="12" style="fill: var(--muted-foreground);">瞬时进入空闲</text>
+                <text x="320" y="128" text-anchor="middle" font-size="12" style="fill: var(--warning);">启动 300ms 防抖协程</text>
+              </g>
+
+              <!-- Node: IDLE_STABLE (2) -->
+              <g id="svg-node-stable" class="sim-node">
+                <rect x="455" y="55" width="165" height="96" rx="12" stroke-width="2"
+                  style="fill: var(--content); stroke: var(--border);" />
+                <text x="537" y="84" text-anchor="middle" font-size="14" font-weight="700" style="fill: var(--foreground);">IDLE_STABLE (2)</text>
+                <text x="537" y="106" text-anchor="middle" font-size="12" style="fill: var(--muted-foreground);">连续空闲 ≥ 300ms</text>
+                <text id="svg-stable-sub" x="537" y="128" text-anchor="middle" font-size="12" style="fill: var(--success);">恢复 10s &amp; 调度 GC</text>
+              </g>
+
+              <!-- Edge: BUSY -> IDLE -->
+              <path d="M 185 88 L 234 88" fill="none" stroke-width="1.8" marker-end="url(#arrow-muted)" style="stroke: var(--muted-foreground);" />
+              <text x="210" y="78" text-anchor="middle" font-size="12" style="fill: var(--muted-foreground);">Idle</text>
+
+              <!-- Edge: IDLE -> BUSY (cancel stableIdleJob) -->
+              <path d="M 238 124 L 189 124" fill="none" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#arrow-muted)" style="stroke: var(--warning);" />
+              <text x="212" y="143" text-anchor="middle" font-size="12" style="fill: var(--warning);">取消防抖</text>
+
+              <!-- Edge: IDLE -> IDLE_STABLE -->
+              <path d="M 403 103 L 451 103" fill="none" stroke-width="1.8" marker-end="url(#arrow-muted)" style="stroke: var(--success);" />
+              <text x="427" y="92" text-anchor="middle" font-size="12" style="fill: var(--success);">300ms</text>
+
+              <!-- Edge: IDLE_STABLE -> BUSY (bottom arc) -->
+              <path d="M 537 151 C 537 205, 102 205, 102 155" fill="none" stroke-width="1.8" marker-end="url(#arrow-muted)" style="stroke: var(--muted-foreground);" />
+              <text x="320" y="202" text-anchor="middle" font-size="12" style="fill: var(--muted-foreground);">新帧 / 触摸触发重组 → 立即上报 BUSY(1)</text>
+            </svg>
+          </div>
+
+          <!-- Source Code Constants Strip -->
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-[var(--card-border)] text-xs">
+            <div class="rounded-lg bg-[var(--content)] border border-[var(--border)] p-2.5">
+              <div class="text-[var(--muted-foreground)]">minimumIdleTime</div>
+              <div class="font-mono font-semibold text-[var(--code-foreground)] mt-0.5">300 ms</div>
+            </div>
+            <div class="rounded-lg bg-[var(--content)] border border-[var(--border)] p-2.5">
+              <div class="text-[var(--muted-foreground)]">maximumIdleTime</div>
+              <div class="font-mono font-semibold text-[var(--code-foreground)] mt-0.5">300 ms</div>
+            </div>
+            <div class="rounded-lg bg-[var(--content)] border border-[var(--border)] p-2.5">
+              <div class="text-[var(--muted-foreground)]">adaptationFactor</div>
+              <div class="font-mono font-semibold text-[var(--code-foreground)] mt-0.5">1.5f (每 5 次)</div>
+            </div>
+            <div class="rounded-lg bg-[var(--content)] border border-[var(--border)] p-2.5">
+              <div class="text-[var(--muted-foreground)]">虚假 IDLE→BUSY 计数</div>
+              <div id="sim-spurious-count" class="font-mono font-semibold text-[var(--primary)] mt-0.5">0 / 5</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right: Runtime Metrics & 3 GC Trigger Path Lights -->
+        <div class="lg:col-span-5 bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 space-y-4">
+          <h3 class="text-sm font-semibold text-[var(--foreground)] pb-2 border-b border-[var(--card-border)]">运行时实时遥测与三条 GC 路径状态</h3>
+
+          <div class="grid grid-cols-2 gap-3 text-xs">
+            <div class="rounded-lg border border-[var(--border)] bg-[var(--content)] p-3">
+              <div class="text-[var(--muted-foreground)]">Recomposer.State</div>
+              <div id="sim-recomposer-state" class="font-mono text-sm font-semibold text-[var(--foreground)] mt-1">State.Idle</div>
+            </div>
+            <div class="rounded-lg border border-[var(--border)] bg-[var(--content)] p-3">
+              <div class="text-[var(--muted-foreground)]">StabilizedState 信号</div>
+              <div id="sim-stabilized-state" class="font-mono text-sm font-semibold text-[var(--foreground)] mt-1">IDLE_STABLE (2)</div>
+            </div>
+            <div class="rounded-lg border border-[var(--border)] bg-[var(--content)] p-3">
+              <div class="text-[var(--muted-foreground)]">生效 regularGCInterval</div>
+              <div id="sim-gc-interval" class="font-mono text-sm font-semibold text-[var(--primary)] mt-1">10 s (默认)</div>
+            </div>
+            <div class="rounded-lg border border-[var(--border)] bg-[var(--content)] p-3">
+              <div class="text-[var(--muted-foreground)]">300ms 防抖协程</div>
+              <div id="sim-debounce-job" class="font-mono text-sm font-semibold text-[var(--muted-foreground)] mt-1">已结束 / 空闲</div>
+            </div>
+          </div>
+
+          <!-- 3 GC Path Status Cards -->
+          <div class="space-y-2.5">
+            <div class="rounded-lg border border-[var(--border)] bg-[var(--content)] p-3 flex items-start justify-between gap-3">
+              <div class="min-w-0">
+                <div class="text-xs font-semibold text-[var(--foreground)]">路径 1：定时 GC（Timer Trigger）</div>
+                <div id="sim-path-timer-desc" class="text-xs text-[var(--muted-foreground)] mt-0.5">按默认 10s 周期调度，无抑制</div>
+              </div>
+              <span id="sim-path-timer-badge" class="px-2 py-0.5 rounded-full text-xs font-medium border pill-muted shrink-0">默认 10s</span>
+            </div>
+
+            <div class="rounded-lg border border-[var(--border)] bg-[var(--content)] p-3 flex items-start justify-between gap-3">
+              <div class="min-w-0">
+                <div class="text-xs font-semibold text-[var(--foreground)]">路径 2：空闲补偿 GC（Idle Trigger）</div>
+                <div id="sim-path-idle-desc" class="text-xs text-[var(--muted-foreground)] mt-0.5">仅连续空闲 ≥300ms 报 IDLE_STABLE(2) 后按条件触发</div>
+              </div>
+              <span id="sim-path-idle-badge" class="px-2 py-0.5 rounded-full text-xs font-medium border pill-success shrink-0">允许补偿</span>
+            </div>
+
+            <div class="rounded-lg border border-[var(--border)] bg-[var(--content)] p-3 flex items-start justify-between gap-3">
+              <div class="min-w-0">
+                <div class="text-xs font-semibold text-[var(--foreground)]">路径 3：分配阈值 GC（Allocation Pressure）</div>
+                <div id="sim-path-alloc-desc" class="text-xs text-[var(--muted-foreground)] mt-0.5">超 heapTriggerCoefficient(0.9) × targetHeapBytes 时仍放行防 OOM</div>
+              </div>
+              <span id="sim-path-alloc-badge" class="px-2 py-0.5 rounded-full text-xs font-medium border pill-warning shrink-0">始终兜底</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Event Timeline Log -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 space-y-3">
+        <div class="flex items-center justify-between gap-2 pb-2 border-b border-[var(--card-border)]">
+          <h3 class="text-sm font-semibold text-[var(--foreground)]">推演时序日志</h3>
+          <span id="sim-step-counter" class="text-xs font-mono text-[var(--muted-foreground)]">共 1 条记录</span>
+        </div>
+        <div id="sim-timeline" class="space-y-2 text-xs">
+          <!-- Populated dynamically -->
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- TAB 3: API REFERENCE EXPLORER                                       -->
+    <!-- =================================================================== -->
+    <section id="panel-apis" class="tab-panel hidden space-y-4">
+      <!-- Search & Filters -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3">
+        <div class="flex flex-col sm:flex-row gap-3">
+          <div class="relative flex-1 min-w-0">
+            <svg class="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted-foreground)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z" />
+            </svg>
+            <input id="api-search" type="search" placeholder="搜索接口名、包名、注解、底层 GC 属性或源码路径..."
+              class="w-full pl-9 pr-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--content)] text-sm text-[var(--foreground)] placeholder:text-[var(--placeholder)] focus:outline-none focus:border-[var(--primary)]" />
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <label for="api-status-filter" class="text-xs text-[var(--muted-foreground)] whitespace-nowrap">状态：</label>
+            <select id="api-status-filter"
+              class="px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--content)] text-xs font-medium text-[var(--foreground)] focus:outline-none focus:border-[var(--primary)]">
+              <option value="all">全部状态 (25)</option>
+              <option value="active">主线可用 (20)</option>
+              <option value="noop">空实现 / 已注释 (3)</option>
+              <option value="legacy">仅历史分支 / 底层 (2)</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Module Filter Pills -->
+        <div class="flex items-center gap-2 overflow-x-auto whitespace-nowrap pb-1 no-scrollbar" id="api-module-filters">
+          <button type="button" data-module="all" class="api-mod-btn filter-active px-3 py-1.5 rounded-full border text-xs font-medium cursor-pointer">全部模块</button>
+          <button type="button" data-module="skiko" class="api-mod-btn filter-inactive px-3 py-1.5 rounded-full border text-xs font-medium cursor-pointer">Skiko 渲染层</button>
+          <button type="button" data-module="jatoxl" class="api-mod-btn filter-inactive px-3 py-1.5 rounded-full border text-xs font-medium cursor-pointer">JatoXL (K/N 调优)</button>
+          <button type="button" data-module="arkts" class="api-mod-btn filter-inactive px-3 py-1.5 rounded-full border text-xs font-medium cursor-pointer">ArkTS 宿主 SPI</button>
+          <button type="button" data-module="kperf" class="api-mod-btn filter-inactive px-3 py-1.5 rounded-full border text-xs font-medium cursor-pointer">KPerf &amp; 跨端桥接</button>
+          <button type="button" data-module="devtools" class="api-mod-btn filter-inactive px-3 py-1.5 rounded-full border text-xs font-medium cursor-pointer">DevTools 诊断</button>
+          <button type="button" data-module="legacy" class="api-mod-btn filter-inactive px-3 py-1.5 rounded-full border text-xs font-medium cursor-pointer">历史 SmartGC &amp; K/N 底层</button>
+        </div>
+
+        <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)] pt-1 border-t border-[var(--card-border)]">
+          <span id="api-count-label">显示 25 / 25 个接口（点击任意卡片展开底层映射、线程约束与源码位置）</span>
+          <button type="button" id="api-toggle-all" class="text-[var(--link)] hover:underline cursor-pointer">全部展开</button>
+        </div>
+      </div>
+
+      <!-- API Cards Container -->
+      <div id="api-list" class="space-y-2.5">
+        <!-- Populated dynamically by JS -->
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- TAB 4: CODE RECIPES & CPF TAKEAWAYS                                 -->
+    <!-- =================================================================== -->
+    <section id="panel-recipes" class="tab-panel hidden space-y-5">
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <!-- Recipe 1 -->
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 space-y-3 flex flex-col">
+          <div class="flex items-start justify-between gap-3">
+            <div>
+              <span class="inline-block px-2 py-0.5 rounded border text-xs font-medium pill-primary mb-1">示例 1 · 滑动期定时 GC 抑制</span>
+              <h3 class="text-sm font-semibold text-[var(--foreground)]">ScrollWrapper 联动 Skiko highPerformanceMode + 300ms 防抖</h3>
+            </div>
+            <button type="button" data-copy="recipe-1" class="copy-btn px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--content)] hover:bg-[var(--secondary)] text-xs font-medium text-[var(--foreground)] shrink-0 cursor-pointer">
+              复制
+            </button>
+          </div>
+          <p class="text-xs text-[var(--muted-foreground)]">
+            利用 ByteKMP 现有 <code class="font-mono text-[var(--code-foreground)]">ScrollWrapper</code> 的滚动状态回调与 Skiko 性能模式，并借鉴 SmartGC 的 300ms 空闲防抖吸收拖动→Fling 交接抖动。
+          </p>
+          <pre id="recipe-1" class="code-box rounded-lg border p-3.5 text-xs font-mono overflow-x-auto leading-relaxed flex-1"><code>// ohosArm64Main: 显式串联列表滚动与 Skiko 高性能模式
+import kotlinx.coroutines.*
+import org.jetbrains.skiko.ohos.highPerformanceModeEnd
+import org.jetbrains.skiko.ohos.highPerformanceModeStart
+
+class OhosScrollGcSuppressor(private val scope: CoroutineScope) {
+    private var activeScrolls = 0
+    private var restoreJob: Job? = null
+
+    fun onScrollStateChanged(isScrolling: Boolean) {
+        if (isScrolling) {
+            restoreJob?.cancel()
+            restoreJob = null
+            if (activeScrolls++ == 0) {
+                // CAS 保存原间隔并临时将 GC.regularGCInterval 拉长至 60s
+                highPerformanceModeStart()
+            }
+        } else {
+            activeScrolls = (activeScrolls - 1).coerceAtLeast(0)
+            if (activeScrolls == 0) {
+                // 借鉴 SmartGC 300ms 稳定空闲防抖，避免抬手进入 fling 时过早恢复
+                restoreJob?.cancel()
+                restoreJob = scope.launch {
+                    delay(300L)
+                    if (activeScrolls == 0) highPerformanceModeEnd()
+                }
+            }
+        }
+    }
+}</code></pre>
+        </div>
+
+        <!-- Recipe 2 -->
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 space-y-3 flex flex-col">
+          <div class="flex items-start justify-between gap-3">
+            <div>
+              <span class="inline-block px-2 py-0.5 rounded border text-xs font-medium pill-success mb-1">示例 2 · 启动调参 + ArkTS 双端协同</span>
+              <h3 class="text-sm font-semibold text-[var(--foreground)]">JatoXL KmpRuntime 初始化与退后台 HintGC</h3>
+            </div>
+            <button type="button" data-copy="recipe-2" class="copy-btn px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--content)] hover:bg-[var(--secondary)] text-xs font-medium text-[var(--foreground)] shrink-0 cursor-pointer">
+              复制
+            </button>
+          </div>
+          <p class="text-xs text-[var(--muted-foreground)]">
+            启动期一次性调优 K/N 堆参数，并在退后台或稳定空闲窗口同时调度 K/N 异步回收与 ArkTS VM 智能 HintGC（敏感态自动跳过）。
+          </p>
+          <pre id="recipe-2" class="code-box rounded-lg border p-3.5 text-xs font-mono overflow-x-auto leading-relaxed flex-1"><code>import com.bytedance.kmp.jatoxl.IArktsRuntimeContext
+import com.bytedance.kmp.jatoxl.KmpRuntime
+import com.bytedance.kmp.spi.kmpService
+import kotlin.native.runtime.NativeRuntimeApi
+import kotlin.time.Duration.Companion.seconds
+
+@OptIn(NativeRuntimeApi::class)
+object ByteKmpGcProfile {
+    fun initOnAppLaunch() {
+        KmpRuntime.setGcInterval(30.seconds)          // 放宽定时 GC 间隔
+        KmpRuntime.setHeapUtilization(0.5)            // (0, 1] 默认 0.5
+        KmpRuntime.setHeapTriggerCoefficient(0.85)    // (0, 1] 默认 0.9
+        // 注意：setCompactMemorySize/Ratio 当前主线源码已注释置空
+    }
+
+    fun onAppBackgroundOrStableIdle() {
+        // 1. K/N 侧异步调度并发 GC（内部调 GC.schedule()）
+        KmpRuntime.triggerFullGC()
+        // 2. ArkTS 侧通过 SPI 提示 VM：若非敏感状态则执行 Full GC
+        kmpService&lt;IArktsRuntimeContext&gt;()?.triggerHintGC()
+    }
+}</code></pre>
+        </div>
+
+        <!-- Recipe 3 -->
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 space-y-3 lg:col-span-2">
+          <div class="flex items-start justify-between gap-3">
+            <div>
+              <span class="inline-block px-2 py-0.5 rounded border text-xs font-medium pill-warning mb-1">示例 3 · 端侧内存告警联动</span>
+              <h3 class="text-sm font-semibold text-[var(--foreground)]">通过 KPerfInfoProvider / MemoryThresholdActions / KmpRuntimeBridge 安全回收</h3>
+            </div>
+            <button type="button" data-copy="recipe-3" class="copy-btn px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--content)] hover:bg-[var(--secondary)] text-xs font-medium text-[var(--foreground)] shrink-0 cursor-pointer">
+              复制
+            </button>
+          </div>
+          <pre id="recipe-3" class="code-box rounded-lg border p-3.5 text-xs font-mono overflow-x-auto leading-relaxed"><code>// 1. KMP 通用业务层：异步在 Dispatchers.Default 触发同步 Full GC（避免阻塞 UI 线程）
+suspend fun onMemoryPressureWarning() {
+    com.bytedance.kmp.performance.api.KPerfInfoProvider.triggerGCAsync()
+}
+
+// 2. 水位策略自动管控：配置 KmpMemoryUploadConfig(gcEnable = true, memThresholdMB = ..., gcIntervalMin = ...)
+//    由 MemoryThresholdActions.handle(memoryInfo, config, scope) 经 Mutex 串行执行后台 GC 与 Heap Dump，
+//    并在 Dump 前可选执行 gcBeforeDumpCount 次预回收。
+
+// 3. iOS 原生宿主侧（需切到后台线程调用 @KotlinExportFunction 导出桥接）：
+//    triggerKmpGC()                    // 同步阻塞等待 GC 完成，切勿在主线程调用
+//    getKmpMemoryInfoImmediatelyJson() // 即时采集 GC.lastGCInfo 与堆水位 JSON</code></pre>
+        </div>
+      </div>
+
+      <!-- Takeaways for CPF -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--card-border)]">
+          <h3 class="text-base font-semibold text-[var(--foreground)]">对 CPF-CMP（develop-1.12.2-OH）沉淀滑动 GC 抑制的借鉴建议</h3>
+          <span class="px-2.5 py-0.5 rounded-full text-xs font-medium border pill-primary">推荐首期策略</span>
+        </div>
+
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-xs sm:text-sm min-w-[640px]">
+            <thead>
+              <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)]">
+                <th class="py-2 pr-3 font-medium w-44">设计要点</th>
+                <th class="py-2 px-3 font-medium">ByteKMP 经验与教训</th>
+                <th class="py-2 pl-3 font-medium">CPF 框架侧最优落地方案</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-[var(--card-border)] align-top">
+              <tr>
+                <td class="py-3 pr-3 font-medium text-[var(--foreground)]">信号采集粒度</td>
+                <td class="py-3 px-3 text-[var(--muted-foreground)]"><code class="font-mono text-xs text-[var(--code-foreground)]">Recomposer</code> 全局忙闲覆盖所有动画/重组，但与非滑动高频更新强耦合；当前主线已下线。</td>
+                <td class="py-3 pl-3 text-[var(--foreground)]">直接复用 CPF 已有 <code class="font-mono text-xs text-[var(--code-foreground)]">ScrollGesturePerformanceHook</code>，精准覆盖 Drag + Fling 且业务 0 改动。</td>
+              </tr>
+              <tr>
+                <td class="py-3 pr-3 font-medium text-[var(--foreground)]">Drag → Fling 交接防抖</td>
+                <td class="py-3 px-3 text-[var(--muted-foreground)]">SmartGC 的 <strong>300ms IDLE_STABLE 防抖</strong>极具参考价值，能避免松手瞬间提前释放抑制。</td>
+                <td class="py-3 pl-3 text-[var(--foreground)]">维护全局活跃滚动计数，归零后延迟短暂空闲窗口（如 250~300ms）再恢复间隔并排空 <code class="font-mono text-xs text-[var(--code-foreground)]">OhosGcCoordinator</code> 积压请求。</td>
+              </tr>
+              <tr>
+                <td class="py-3 pr-3 font-medium text-[var(--foreground)]">运行时入侵成本</td>
+                <td class="py-3 px-3 text-[var(--muted-foreground)]">深度魔改 K/N 运行时（如定制搬移式 SmartGC / Compact）维护与稳定性风险极高（曾引发 weakref hashCode OOM）。</td>
+                <td class="py-3 pl-3 text-[var(--foreground)]">首期零修改 K/N 编译器：直接组合标准 <code class="font-mono text-xs text-[var(--code-foreground)]">GC.regularGCInterval</code>（借鉴 Skiko 保存/拉长/恢复）+ 现有 <code class="font-mono text-xs text-[var(--code-foreground)]">OhosGcCoordinator</code>，保留内存压力兜底。</td>
+              </tr>
+              <tr>
+                <td class="py-3 pr-3 font-medium text-[var(--foreground)]">可观测性与开关</td>
+                <td class="py-3 px-3 text-[var(--muted-foreground)]">DevTools <code class="font-mono text-xs text-[var(--code-foreground)]">RuntimeMemory</code> 基于 <code class="font-mono text-xs text-[var(--code-foreground)]">GC.lastGCInfo</code> 输出两段 STW 暂停耗时与根集合，便于量化收益。</td>
+                <td class="py-3 pl-3 text-[var(--foreground)]">为滑动 GC 抑制提供灰度开关 + HiTrace 埋点，真机 A/B 对齐拖动期、惯性期与停止首几帧的 GC 暂停与峰值堆内存。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    (function () {
+      // =====================================================================
+      // 1. TAB SWITCHING
+      // =====================================================================
+      const tabButtons = document.querySelectorAll('.tab-btn');
+      const tabPanels = document.querySelectorAll('.tab-panel');
+
+      const validTabs = new Set(['arch', 'sim', 'apis', 'recipes']);
+
+      function activateTab(tabName, updateHash) {
+        const target = validTabs.has(tabName) ? tabName : 'arch';
+        tabButtons.forEach((btn) => {
+          const isTarget = btn.dataset.tab === target;
+          btn.setAttribute('aria-selected', String(isTarget));
+          btn.classList.toggle('tab-active', isTarget);
+          btn.classList.toggle('tab-inactive', !isTarget);
+        });
+        tabPanels.forEach((panel) => {
+          panel.classList.toggle('hidden', panel.id !== 'panel-' + target);
+        });
+        if (updateHash) {
+          try {
+            window.history.replaceState(null, '', '#' + target);
+          } catch (_) {}
+        }
+      }
+
+      tabButtons.forEach((btn) => {
+        btn.addEventListener('click', () => activateTab(btn.dataset.tab, true));
+      });
+
+      function syncTabFromHash() {
+        const hashTab = (window.location.hash || '').replace(/^#/, '');
+        if (validTabs.has(hashTab)) {
+          activateTab(hashTab, false);
+        }
+      }
+      window.addEventListener('hashchange', syncTabFromHash);
+      syncTabFromHash();
+
+      // Theme toggle (light / dark) with system-preference initial state
+      const themeToggleBtn = document.getElementById('theme-toggle-btn');
+      const themeToggleLabel = document.getElementById('theme-toggle-label');
+      function isEffectiveDark() {
+        const explicit = document.documentElement.dataset.theme;
+        if (explicit === 'dark') return true;
+        if (explicit === 'light') return false;
+        return Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      }
+      function updateThemeToggleLabel() {
+        if (themeToggleLabel) {
+          themeToggleLabel.textContent = isEffectiveDark() ? '切换浅色' : '切换深色';
+        }
+      }
+      try {
+        const savedTheme = window.localStorage.getItem('bytekmp_gc_theme');
+        if (savedTheme === 'light' || savedTheme === 'dark') {
+          document.documentElement.dataset.theme = savedTheme;
+        }
+      } catch (_) {}
+      updateThemeToggleLabel();
+      if (themeToggleBtn) {
+        themeToggleBtn.addEventListener('click', () => {
+          const next = isEffectiveDark() ? 'light' : 'dark';
+          document.documentElement.dataset.theme = next;
+          try { window.localStorage.setItem('bytekmp_gc_theme', next); } catch (_) {}
+          updateThemeToggleLabel();
+        });
+      }
+
+      // =====================================================================
+      // 2. TAB 1: ARCHITECTURE LAYER INSPECTOR
+      // =====================================================================
+      const layerDetails = {
+        L1: {
+          badge: 'L1 · UI 滚动感知层',
+          statusText: '主线运行（仅监控 / Trace）',
+          statusClass: 'pill-success',
+          title: 'KPerfViewWrapper & ScrollWrapper',
+          summary: '位于 basic_ability/performance 模块，包裹 Compose 页面根视图，精准感知拖动与惯性滚动（it.isScrolling）。',
+          points: [
+            '滚动开始：启动 frameTracer 与 lazyLayoutPrefetchObserver，设置 kPerfContext.setScrolling() 和 FFITraceContextDelegate.setScrolling(scene)。',
+            '滚动结束：停止监控器并恢复 kPerfContext.setIdle() 与 FFITraceContextDelegate.setIDLE(scene)。',
+            '关键现状：当前未调用 Skiko highPerformanceMode 或任何 GC 抑制接口，属于纯观测链路。'
+          ],
+          source: 'ByteKMP/basic_ability/performance/src/commonMain/kotlin/com/bytedance/kmp/performance/KPerfViewWrapper.kt:312-327'
+        },
+        L2: {
+          badge: 'L2 · Compose Runtime 忙闲检测层',
+          statusText: '仅历史 SmartGC 分支',
+          statusClass: 'pill-warning',
+          title: 'Recomposer.AdaptiveIdleDetector → handleComposeStateChange',
+          summary: '曾在 ohos_t_v1.6.10、dev/native_draw、origin/p/tangxiangrun/nd_smartgc_trigger（Commit e046a0137eb）与 origin/p/wanyuzhen/idle_gc_v2（Commit b24a10cfaac）合入，dev/v1.9.3 主线已移除。',
+          points: [
+            '在 Recomposer 初始化时启动协程监听 _state: StateFlow<Recomposer.State>。',
+            '从 Idle 切入非 Idle 时立刻取消待决防抖并报 BUSY(1)；从 Busy 切入 Idle 时先报 IDLE(0)，延迟 300ms（adaptationFactor = 1.5f）后报 IDLE_STABLE(2)。',
+            '通过 expect/actual fun handleComposeStateChange(state: Int) 在 ActualNative.native.kt 中直调 kotlin.native.internal.GC.onAppStateChange(state)。'
+          ],
+          source: 'compose-multiplatform-core (Commits: b24a10cfaac, 511c704a14e, e046a0137eb)'
+        },
+        L3: {
+          badge: 'L3 · 渲染引擎性能临界区层',
+          statusText: '主线可用（未自动接入）',
+          statusClass: 'pill-primary',
+          title: 'Skiko org.jetbrains.skiko.ohos.Performance',
+          summary: '位于 Skiko ohosArm64Main，提供轻量级无锁 CAS 高性能模式工具，用于临时抑制 Kotlin/Native 定时 GC。',
+          points: [
+            '开启时通过 isHighPerformanceMode.compareAndSet(false, true) 保存 defaultGCInterval，并将 GC.regularGCInterval 设为 1.minutes（60 秒）。',
+            '结束时 CAS 还原 defaultGCInterval，并提供 inline fun highPerformanceMode(block) 确保异常安全释放。',
+            '局限：仅维护单一全局布尔状态（非引用计数），嵌套调用需依赖调用方自己做计数管理；当前本地代码未见列表默认调用。'
+          ],
+          source: 'skiko/skiko/src/ohosArm64Main/kotlin/org/jetbrains/skiko/ohos/Performance.kt:12-49'
+        },
+        L4: {
+          badge: 'L4 · 基础能力与跨虚拟机协同层',
+          statusText: '主线正式对外 API 层',
+          statusClass: 'pill-success',
+          title: 'JatoXL / ArkTS SPI / KPerf / DevTools（含 kmpddpf 边界说明）',
+          summary: '面向业务、宿主和诊断工具分层暴露调参、双端 GC、阈值后台回收与观测能力。',
+          points: [
+            'JatoXL KmpRuntime：封装 GC.regularGCInterval、targetHeapBytes、targetHeapUtilization、heapTriggerCoefficient 及异步 GC.schedule()；3 个 Compact 接口已注释置空。',
+            'JatoXL IArktsRuntimeContext SPI：打通鸿蒙 ArkTS VM，提供 triggerHintGC()（敏感态跳过）、triggerFullGC() 及 hidebug 堆指标查询。',
+            'KPerf & FFI：MemoryThresholdActions 通过 Mutex 串行后台 GC.collect() 与 Heap Dump；KmpRuntimeBridge 向 iOS 原生导出 GC 与内存 JSON 接口。',
+            'kmpddpf 边界澄清：SmartGCSession 与 SmartGCAB（douyin_heap_smart_gc_adjust_ab）仅在 androidMain 注册，面向 Android ART 堆，不作用于鸿蒙 K/N GC。'
+          ],
+          source: 'ByteKMP/basic_ability/{jatoxl, performance, devtools, kmpddpf}'
+        },
+        L5: {
+          badge: 'L5 · Kotlin/Native 运行时层',
+          statusText: '2.1.21-eap-10094 底层保留',
+          statusClass: 'pill-primary',
+          title: 'kotlin.native.runtime.GC & mm.bc SmartGC 调度逻辑',
+          summary: 'ByteKMP 当前使用的鸿蒙 K/N 2.1.21-eap-10094 产物同时暴露标准 GC API 与字节定制的 onAppStateChange(Int) 扩展接口。',
+          points: [
+            'GC.onAppStateChange(1 / Busy)：当原定时 GC 间隔小于 15 秒时临时调高至 15 秒，降低交互期定时 GC 撞帧概率。',
+            'GC.onAppStateChange(0 / Idle, 2 / IdleStable)：按条件恢复原始定时 GC 间隔，并在满足条件时主动调度一次普通 GC。',
+            '兜底机制：堆内存增长触发分配阈值（heapTriggerCoefficient × targetHeapBytes）时仍会执行回收，避免长列表高速滚动 OOM。'
+          ],
+          source: '.konan/kotlin-native-prebuilt-macos-aarch64-2.1.21-eap-10094/konan/targets/ohos_arm64/native/mm.bc'
+        }
+      };
+
+      const layerDetailCard = document.getElementById('layer-detail-card');
+      const layerButtons = document.querySelectorAll('.layer-node');
+
+      function renderLayerDetail(layerId) {
+        const d = layerDetails[layerId];
+        if (!d) return;
+        layerButtons.forEach((btn) => {
+          btn.classList.toggle('active-layer', btn.dataset.layer === layerId);
+        });
+        layerDetailCard.innerHTML =
+          '<div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--card-border)]">' +
+            '<span class="text-xs font-mono font-semibold text-[var(--primary)]">' + d.badge + '</span>' +
+            '<span class="px-2 py-0.5 rounded-full text-xs font-medium border ' + d.statusClass + '">' + d.statusText + '</span>' +
+          '</div>' +
+          '<h3 class="text-base font-semibold text-[var(--foreground)]">' + d.title + '</h3>' +
+          '<p class="text-xs sm:text-sm text-[var(--muted-foreground)] leading-relaxed">' + d.summary + '</p>' +
+          '<ul class="space-y-2 text-xs text-[var(--foreground)] list-disc pl-4 leading-relaxed">' +
+            d.points.map((p) => '<li>' + p + '</li>').join('') +
+          '</ul>' +
+          '<div class="pt-2 border-t border-[var(--card-border)] text-xs text-[var(--muted-foreground)] font-mono break-all">' +
+            '源码定位：' + d.source +
+          '</div>';
+      }
+
+      layerButtons.forEach((btn) => {
+        btn.addEventListener('click', () => renderLayerDetail(btn.dataset.layer));
+      });
+      renderLayerDetail('L1');
+
+      // =====================================================================
+      // 3. TAB 2: INTERACTIVE SMARTGC STATE SIMULATOR
+      // =====================================================================
+      const simState = {
+        mode: 'smartgc', // smartgc | skiko | default
+        phase: 'stable', // busy | idle | stable
+        recomposer: 'State.Idle',
+        spuriousCount: 0,
+        lastAction: 'init',
+        logs: []
+      };
+
+      const modeMeta = {
+        smartgc: {
+          label: 'SmartGC 模式 (Recomposer → onAppStateChange)',
+          busyInterval: '15 s (原 <15s 拉长)',
+          busyShort: '定时 GC → 15s',
+          stableShort: '恢复 10s & 调度 GC'
+        },
+        skiko: {
+          label: 'Skiko 高性能模式 (highPerformanceMode)',
+          busyInterval: '60 s (1.minutes)',
+          busyShort: '定时 GC → 60s',
+          stableShort: 'CAS 恢复 10s'
+        },
+        default: {
+          label: '默认无抑制 (1.9.3 主线默认)',
+          busyInterval: '10 s (无抑制)',
+          busyShort: '定时 GC 维持 10s',
+          stableShort: '定时 GC 维持 10s'
+        }
+      };
+
+      function pushSimLog(title, detail, toneClass) {
+        const idx = simState.logs.length + 1;
+        simState.logs.unshift({ idx, title, detail, toneClass });
+        if (simState.logs.length > 10) simState.logs.pop();
+      }
+
+      function resetSimulator() {
+        simState.phase = 'stable';
+        simState.recomposer = 'State.Idle';
+        simState.spuriousCount = 0;
+        simState.lastAction = 'init';
+        simState.logs = [];
+        pushSimLog(
+          '初始化完成',
+          '当前策略：' + modeMeta[simState.mode].label + '，列表静止，GC.regularGCInterval = 10s。',
+          'pill-primary'
+        );
+        renderSimulator();
+      }
+
+      function applySimAction(action) {
+        const m = simState.mode;
+        simState.lastAction = action;
+
+        if (action === 'drag') {
+          if (simState.phase === 'idle') {
+            simState.spuriousCount = (simState.spuriousCount + 1) % 6;
+          }
+          simState.phase = 'busy';
+          simState.recomposer = 'State.PendingWork';
+          if (m === 'smartgc') {
+            pushSimLog(
+              '① 手指按下拖动 → BUSY(1)',
+              'AdaptiveIdleDetector 立即取消防抖并调用 GC.onAppStateChange(1)；K/N 定时 GC 间隔从 10s 临时延后至 15s。',
+              'pill-primary'
+            );
+          } else if (m === 'skiko') {
+            pushSimLog(
+              '① 手指按下拖动 → highPerformanceModeStart()',
+              'CAS 切换进入高性能模式，保存 defaultGCInterval=10s 并设 GC.regularGCInterval = 60s。',
+              'pill-primary'
+            );
+          } else {
+            pushSimLog(
+              '① 手指按下拖动（无抑制）',
+              'ScrollWrapper 仅开启 frameTracer 与 FFI Trace；regularGCInterval 保持 10s，滚动中可能撞上定时 GC。',
+              'pill-warning'
+            );
+          }
+        } else if (action === 'gap') {
+          simState.phase = 'idle';
+          simState.recomposer = 'State.Idle';
+          if (m === 'smartgc') {
+            pushSimLog(
+              '② 帧间短暂空闲 (<300ms) → IDLE(0)',
+              '上报 IDLE(0) 并启动 stableIdleJob = delay(300ms)；未满 300ms 前不会触发 IDLE_STABLE(2) 补偿 GC，保护抬手交接期。',
+              'pill-warning'
+            );
+          } else if (m === 'skiko') {
+            pushSimLog(
+              '② 帧间短暂空闲 (<300ms)',
+              '若调用方未加停止防抖而直接调用 highPerformanceModeEnd()，会提前恢复 10s；建议保留 300ms 延迟退出。',
+              'pill-warning'
+            );
+          } else {
+            pushSimLog(
+              '② 帧间短暂空闲（无抑制）',
+              '主线无 SmartGC 状态机，定时 GC 周期不受影响。',
+              'pill-muted'
+            );
+          }
+        } else if (action === 'fling') {
+          const wasIdle = simState.phase === 'idle';
+          if (wasIdle) {
+            simState.spuriousCount += 1;
+            if (simState.spuriousCount >= 5) {
+              simState.spuriousCount = 0;
+            }
+          }
+          simState.phase = 'busy';
+          simState.recomposer = 'State.PendingWork';
+          if (m === 'smartgc') {
+            pushSimLog(
+              '③ 松手惯性滚动 (Fling) → BUSY(1)',
+              (wasIdle ? '记录 1 次虚假 IDLE→BUSY（满 5 次按 adaptationFactor=1.5f 重算防抖）并取消待决 stableIdleJob；' : '') +
+              '继续保持定时 GC 间隔为 15s，避免 Fling 掉帧。',
+              'pill-primary'
+            );
+          } else if (m === 'skiko') {
+            pushSimLog(
+              '③ 松手惯性滚动 (Fling)',
+              '持续维持 Skiko 高性能模式，GC.regularGCInterval 维持 60s。',
+              'pill-primary'
+            );
+          } else {
+            pushSimLog(
+              '③ 松手惯性滚动（无抑制）',
+              'Fling 期仍维持 10s 定时 GC 间隔；若在 CPF 现有指针抑制下，抬手瞬间还会触发积压的显式 GC。',
+              'pill-error'
+            );
+          }
+        } else if (action === 'stable') {
+          simState.phase = 'stable';
+          simState.recomposer = 'State.Idle';
+          if (m === 'smartgc') {
+            pushSimLog(
+              '④ 连续空闲满 300ms → IDLE_STABLE(2)',
+              'delay(300ms) 到期，调用 GC.onAppStateChange(2)；K/N 恢复 10s 定时周期并在满足条件时趁稳定空闲调度普通 GC。',
+              'pill-success'
+            );
+          } else if (m === 'skiko') {
+            pushSimLog(
+              '④ 列表完全停止 → highPerformanceModeEnd()',
+              'CAS 退出高性能模式，GC.regularGCInterval 恢复为原值 10s（不主动调用 GC.collect）。',
+              'pill-success'
+            );
+          } else {
+            pushSimLog(
+              '④ 列表停止（无抑制）',
+              'ScrollWrapper 停止 frameTracer，恢复 kPerfContext.setIdle() 与 FFITraceContextDelegate.setIDLE()。',
+              'pill-muted'
+            );
+          }
+        } else if (action === 'overflow') {
+          pushSimLog(
+            '⑤ 内存分配超阈值（Heap > 0.9 × targetHeapBytes）',
+            '无论处于何种抑制模式，K/N 分配路径仍立即触发自动 GC（若超 targetHeapBytes 还会 pause mutators），防止滚动期 OOM！',
+            'pill-error'
+          );
+        }
+
+        renderSimulator();
+      }
+
+      function highlightSvgNode(id, active, accentVar) {
+        const g = document.getElementById(id);
+        if (!g) return;
+        const rect = g.querySelector('rect');
+        if (!rect) return;
+        if (active) {
+          rect.style.stroke = 'var(' + accentVar + ')';
+          rect.style.strokeWidth = '2.5';
+          rect.style.fill = 'color-mix(in srgb, var(' + accentVar + ') 14%, var(--card))';
+        } else {
+          rect.style.stroke = 'var(--border)';
+          rect.style.strokeWidth = '1.5';
+          rect.style.fill = 'var(--content)';
+        }
+      }
+
+      function renderSimulator() {
+        const m = simState.mode;
+        const meta = modeMeta[m];
+        const isBusy = simState.phase === 'busy';
+        const isIdle = simState.phase === 'idle';
+        const isStable = simState.phase === 'stable';
+
+        document.getElementById('sim-badge-mode').textContent = meta.label;
+        document.getElementById('svg-busy-sub').textContent = meta.busyShort;
+        document.getElementById('svg-stable-sub').textContent = meta.stableShort;
+        document.getElementById('sim-recomposer-state').textContent = simState.recomposer;
+        document.getElementById('sim-spurious-count').textContent = simState.spuriousCount + ' / 5';
+
+        const stabEl = document.getElementById('sim-stabilized-state');
+        const intervalEl = document.getElementById('sim-gc-interval');
+        const debounceEl = document.getElementById('sim-debounce-job');
+
+        if (m === 'default') {
+          stabEl.textContent = '未接入状态机';
+          intervalEl.textContent = '10 s (始终默认)';
+          debounceEl.textContent = '无防抖协程';
+        } else if (isBusy) {
+          stabEl.textContent = m === 'smartgc' ? 'BUSY (1)' : 'HighPerf = true';
+          intervalEl.textContent = meta.busyInterval;
+          debounceEl.textContent = '已取消 (active)';
+        } else if (isIdle) {
+          stabEl.textContent = m === 'smartgc' ? 'IDLE (0)' : '交接等待中';
+          intervalEl.textContent = m === 'smartgc' ? '15 s (暂缓恢复)' : '60 s (等待防抖)';
+          debounceEl.textContent = '计时中 (0 → 300ms)';
+        } else {
+          stabEl.textContent = m === 'smartgc' ? 'IDLE_STABLE (2)' : 'HighPerf = false';
+          intervalEl.textContent = '10 s (已恢复)';
+          debounceEl.textContent = '已完成 / 空闲';
+        }
+
+        // SVG highlights
+        highlightSvgNode('svg-node-busy', isBusy, '--primary');
+        highlightSvgNode('svg-node-idle', isIdle, '--warning');
+        highlightSvgNode('svg-node-stable', isStable, '--success');
+
+        // 3 GC path indicators
+        const timerBadge = document.getElementById('sim-path-timer-badge');
+        const timerDesc = document.getElementById('sim-path-timer-desc');
+        if (m === 'default') {
+          timerBadge.className = 'px-2 py-0.5 rounded-full text-xs font-medium border pill-warning shrink-0';
+          timerBadge.textContent = '未抑制 (10s)';
+          timerDesc.textContent = '1.9.3 主线未调节 regularGCInterval，滑动中随时可能触发定时 GC。';
+        } else if (isBusy || isIdle) {
+          timerBadge.className = 'px-2 py-0.5 rounded-full text-xs font-medium border pill-success shrink-0';
+          timerBadge.textContent = m === 'smartgc' ? '已延后至 15s' : '已延后至 60s';
+          timerDesc.textContent = m === 'smartgc'
+            ? 'SmartGC Busy 期间自动拉长 <15s 的定时周期，显著降低滚动撞帧概率。'
+            : 'Skiko 高性能模式将 regularGCInterval 拉长至 1 分钟，抑制定时触发。';
+        } else {
+          timerBadge.className = 'px-2 py-0.5 rounded-full text-xs font-medium border pill-muted shrink-0';
+          timerBadge.textContent = '已恢复 10s';
+          timerDesc.textContent = '滑动结束确认稳定空闲后恢复原有定时 GC 周期。';
+        }
+
+        const idleBadge = document.getElementById('sim-path-idle-badge');
+        const idleDesc = document.getElementById('sim-path-idle-desc');
+        if (m === 'smartgc') {
+          if (isStable) {
+            idleBadge.className = 'px-2 py-0.5 rounded-full text-xs font-medium border pill-success shrink-0';
+            idleBadge.textContent = '按需调度';
+            idleDesc.textContent = '已连续空闲 ≥300ms 报 IDLE_STABLE(2)，运行时可趁空闲窗口主动调度普通 GC。';
+          } else {
+            idleBadge.className = 'px-2 py-0.5 rounded-full text-xs font-medium border pill-primary shrink-0';
+            idleBadge.textContent = '已抑制';
+            idleDesc.textContent = isIdle
+              ? '虽进入瞬时 IDLE(0)，但 300ms 防抖未到期，有效挡住拖动→Fling 间隙的误触发。'
+              : '处于 BUSY(1) 状态，不触发空闲补偿 GC。';
+          }
+        } else {
+          idleBadge.className = 'px-2 py-0.5 rounded-full text-xs font-medium border pill-muted shrink-0';
+          idleBadge.textContent = '无空闲补偿';
+          idleDesc.textContent = '仅 SmartGC 在 K/N 运行时内置空闲补偿调度；Skiko 与默认主线不主动触发空闲 GC。';
+        }
+
+        const allocBadge = document.getElementById('sim-path-alloc-badge');
+        const allocDesc = document.getElementById('sim-path-alloc-desc');
+        if (simState.lastAction === 'overflow') {
+          allocBadge.className = 'px-2 py-0.5 rounded-full text-xs font-medium border pill-error shrink-0';
+          allocBadge.textContent = '已强制触发';
+          allocDesc.textContent = '分配量已击穿 0.9 × targetHeapBytes，K/N 调度器直接放行回收以防止 OOM！';
+        } else {
+          allocBadge.className = 'px-2 py-0.5 rounded-full text-xs font-medium border pill-warning shrink-0';
+          allocBadge.textContent = '始终兜底';
+          allocDesc.textContent = '超过 heapTriggerCoefficient(0.9) × targetHeapBytes 时均放行，保障内存安全。';
+        }
+
+        // Timeline logs
+        document.getElementById('sim-step-counter').textContent = '共 ' + simState.logs.length + ' 条记录';
+        const timelineEl = document.getElementById('sim-timeline');
+        timelineEl.innerHTML = simState.logs.map((item) => (
+          '<div class="rounded-lg border border-[var(--border)] bg-[var(--content)] p-3 flex flex-col sm:flex-row sm:items-start gap-2">' +
+            '<span class="inline-flex items-center px-2 py-0.5 rounded border font-mono text-xs font-medium shrink-0 w-fit ' + item.toneClass + '">#' + item.idx + ' ' + item.title + '</span>' +
+            '<span class="text-[var(--muted-foreground)] leading-relaxed">' + item.detail + '</span>' +
+          '</div>'
+        )).join('');
+      }
+
+      document.querySelectorAll('.sim-mode-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          simState.mode = btn.dataset.mode;
+          document.querySelectorAll('.sim-mode-btn').forEach((b) => {
+            const active = b.dataset.mode === simState.mode;
+            b.classList.toggle('filter-active', active);
+            b.classList.toggle('filter-inactive', !active);
+          });
+          resetSimulator();
+        });
+      });
+
+      document.querySelectorAll('.sim-action-btn').forEach((btn) => {
+        btn.addEventListener('click', () => applySimAction(btn.dataset.action));
+      });
+      document.getElementById('sim-reset-btn').addEventListener('click', resetSimulator);
+      resetSimulator();
+
+      // =====================================================================
+      // 4. TAB 3: FULL API REFERENCE EXPLORER (25 INTERFACES)
+      // =====================================================================
+      const apiCatalog = [
+        // --- Skiko (3) ---
+        {
+          id: 'skiko-start',
+          module: 'skiko',
+          moduleLabel: 'Skiko 渲染层',
+          status: 'active',
+          statusLabel: '主线可用',
+          name: 'highPerformanceModeStart(): Boolean',
+          pkg: 'org.jetbrains.skiko.ohos',
+          platform: 'ohosArm64Main',
+          annotations: '@OptIn(NativeRuntimeApi::class)',
+          summary: 'CAS 开启高性能模式，保存当前 GC.regularGCInterval 并临时拉长至 1 分钟（60s）。',
+          mapping: 'isHighPerformanceMode.compareAndSet(false, true) → defaultGCInterval = GC.regularGCInterval; GC.regularGCInterval = 1.minutes',
+          constraint: '全局单布尔 CAS，不支持自动嵌套引用计数；返回 true 表示由本次调用开启，调用方需成对释放。当前列表未默认调用。',
+          source: 'skiko/skiko/src/ohosArm64Main/kotlin/org/jetbrains/skiko/ohos/Performance.kt:20-27'
+        },
+        {
+          id: 'skiko-end',
+          module: 'skiko',
+          moduleLabel: 'Skiko 渲染层',
+          status: 'active',
+          statusLabel: '主线可用',
+          name: 'highPerformanceModeEnd()',
+          pkg: 'org.jetbrains.skiko.ohos',
+          platform: 'ohosArm64Main',
+          annotations: '@OptIn(NativeRuntimeApi::class)',
+          summary: 'CAS 关闭高性能模式，将 GC.regularGCInterval 恢复为开启前保存的 defaultGCInterval。',
+          mapping: 'isHighPerformanceMode.compareAndSet(true, false) → GC.regularGCInterval = defaultGCInterval',
+          constraint: '仅还原定时 GC 间隔，不会主动触发 GC.collect()；重复调用幂等安全。',
+          source: 'skiko/skiko/src/ohosArm64Main/kotlin/org/jetbrains/skiko/ohos/Performance.kt:30-34'
+        },
+        {
+          id: 'skiko-block',
+          module: 'skiko',
+          moduleLabel: 'Skiko 渲染层',
+          status: 'active',
+          statusLabel: '主线可用',
+          name: 'inline fun highPerformanceMode(block: () -> Unit)',
+          pkg: 'org.jetbrains.skiko.ohos',
+          platform: 'ohosArm64Main',
+          annotations: '@OptIn(ExperimentalContracts::class)',
+          summary: '基于 try/finally 的作用域封装，自动开启并在块退出时关闭高性能模式。',
+          mapping: 'val open = highPerformanceModeStart(); try { block() } finally { if (open) highPerformanceModeEnd() }',
+          constraint: '仅适用于同步临界区（非 suspend）；异步跨帧滑动需使用 Start/End 配对接口。',
+          source: 'skiko/skiko/src/ohosArm64Main/kotlin/org/jetbrains/skiko/ohos/Performance.kt:37-49'
+        },
+
+        // --- JatoXL KmpRuntime (8) ---
+        {
+          id: 'jatoxl-interval',
+          module: 'jatoxl',
+          moduleLabel: 'JatoXL (K/N 调优)',
+          status: 'active',
+          statusLabel: '主线可用',
+          name: 'KmpRuntime.setGcInterval(interval: Duration)',
+          pkg: 'com.bytedance.kmp.jatoxl',
+          platform: 'ohosArm64Main',
+          annotations: '@NativeRuntimeApi',
+          summary: '设置 Kotlin/Native 定时 GC 触发间隔。',
+          mapping: 'GC.regularGCInterval = interval',
+          constraint: '建议在应用启动早期配置（如 30.seconds）；负值将抛出 IllegalArgumentException。',
+          source: 'ByteKMP/basic_ability/jatoxl/src/ohosArm64Main/kotlin/com/bytedance/kmp/jatoxl/KmpRuntime.kt:31-33'
+        },
+        {
+          id: 'jatoxl-fullgc',
+          module: 'jatoxl',
+          moduleLabel: 'JatoXL (K/N 调优)',
+          status: 'active',
+          statusLabel: '主线可用',
+          name: 'KmpRuntime.triggerFullGC()',
+          pkg: 'com.bytedance.kmp.jatoxl',
+          platform: 'ohosArm64Main',
+          annotations: '@NativeRuntimeApi',
+          summary: '触发一次并发 Full GC（当前无分代收集，只有 FullGC）。',
+          mapping: 'GC.schedule()（源码为异步调度）',
+          constraint: '注意源码实现为 GC.schedule()，但模块 03-gc-tuning.md 文档仍建议禁止在 UI 主线程高频调用以避免卡顿。',
+          source: 'ByteKMP/basic_ability/jatoxl/src/ohosArm64Main/kotlin/com/bytedance/kmp/jatoxl/KmpRuntime.kt:38-40'
+        },
+        {
+          id: 'jatoxl-heapsize',
+          module: 'jatoxl',
+          moduleLabel: 'JatoXL (K/N 调优)',
+          status: 'active',
+          statusLabel: '主线可用',
+          name: 'KmpRuntime.setHeapSize(memoryInBytes: Long)',
+          pkg: 'com.bytedance.kmp.jatoxl',
+          platform: 'ohosArm64Main',
+          annotations: '@NativeRuntimeApi',
+          summary: '设置 Kotlin/Native 目标堆上限（字节）。',
+          mapping: 'GC.targetHeapBytes = memoryInBytes',
+          constraint: '当 GC.autotune = true 时，每次 GC 后目标堆仍会在 [minHeapBytes, maxHeapBytes] 之间自动重算。',
+          source: 'ByteKMP/basic_ability/jatoxl/src/ohosArm64Main/kotlin/com/bytedance/kmp/jatoxl/KmpRuntime.kt:52-54'
+        },
+        {
+          id: 'jatoxl-util',
+          module: 'jatoxl',
+          moduleLabel: 'JatoXL (K/N 调优)',
+          status: 'active',
+          statusLabel: '主线可用',
+          name: 'KmpRuntime.setHeapUtilization(targetHeapUtilization: Double)',
+          pkg: 'com.bytedance.kmp.jatoxl',
+          platform: 'ohosArm64Main',
+          annotations: '@NativeRuntimeApi',
+          summary: '配置目标堆利用率（默认 0.5），影响 GC 后下次 targetHeapBytes 扩张幅度。',
+          mapping: 'GC.targetHeapUtilization = targetHeapUtilization',
+          constraint: '取值范围必须为 (0, 1]，越界抛出 IllegalArgumentException；仅在 autotune = true 时生效。',
+          source: 'ByteKMP/basic_ability/jatoxl/src/ohosArm64Main/kotlin/com/bytedance/kmp/jatoxl/KmpRuntime.kt:63-65'
+        },
+        {
+          id: 'jatoxl-trigger-coeff',
+          module: 'jatoxl',
+          moduleLabel: 'JatoXL (K/N 调优)',
+          status: 'active',
+          statusLabel: '主线可用',
+          name: 'KmpRuntime.setHeapTriggerCoefficient(heapTriggerCoefficient: Double)',
+          pkg: 'com.bytedance.kmp.jatoxl',
+          platform: 'ohosArm64Main',
+          annotations: '@NativeRuntimeApi',
+          summary: '设置自动分配 GC 的触发系数（默认 0.9）：当堆超过 系数 × targetHeapBytes 时调度 GC。',
+          mapping: 'GC.heapTriggerCoefficient = heapTriggerCoefficient',
+          constraint: '取值范围必须为 (0, 1]，越界抛出 IllegalArgumentException。',
+          source: 'ByteKMP/basic_ability/jatoxl/src/ohosArm64Main/kotlin/com/bytedance/kmp/jatoxl/KmpRuntime.kt:74-76'
+        },
+        {
+          id: 'jatoxl-compact-size',
+          module: 'jatoxl',
+          moduleLabel: 'JatoXL (K/N 调优)',
+          status: 'noop',
+          statusLabel: '空实现 (已注释)',
+          name: 'KmpRuntime.setCompactMemorySize(memoryInBytes: Long)',
+          pkg: 'com.bytedance.kmp.jatoxl',
+          platform: 'ohosArm64Main',
+          annotations: '@NativeRuntimeApi',
+          summary: '预留接口：原用于设置触发 Compact 整理的堆阈值（文档默认 400 MB），当前主线为空实现。',
+          mapping: '// GC.compactSize = memoryInBytes（源码已注释）',
+          constraint: '调用不会产生任何运行时效果；受定制 Compact/SmartGC 稳定性问题影响已暂停接线。',
+          source: 'ByteKMP/basic_ability/jatoxl/src/ohosArm64Main/kotlin/com/bytedance/kmp/jatoxl/KmpRuntime.kt:16-18'
+        },
+        {
+          id: 'jatoxl-compact-ratio',
+          module: 'jatoxl',
+          moduleLabel: 'JatoXL (K/N 调优)',
+          status: 'noop',
+          statusLabel: '空实现 (已注释)',
+          name: 'KmpRuntime.setCompactMemoryRatio(ratio: Float)',
+          pkg: 'com.bytedance.kmp.jatoxl',
+          platform: 'ohosArm64Main',
+          annotations: '@NativeRuntimeApi',
+          summary: '预留接口：原用于设置触发 Compact 的存活对象比例阈值（默认 0.18），当前主线为空实现。',
+          mapping: '// GC.compactRatio = ratio（源码已注释）',
+          constraint: '调用无效果；与 setCompactMemorySize 同属已关闭的定制 Compact GC 能力。',
+          source: 'ByteKMP/basic_ability/jatoxl/src/ohosArm64Main/kotlin/com/bytedance/kmp/jatoxl/KmpRuntime.kt:24-26'
+        },
+        {
+          id: 'jatoxl-compact-trigger',
+          module: 'jatoxl',
+          moduleLabel: 'JatoXL (K/N 调优)',
+          status: 'noop',
+          statusLabel: '空实现 (已注释)',
+          name: 'KmpRuntime.triggerConservativeCompactGc()',
+          pkg: 'com.bytedance.kmp.jatoxl',
+          platform: 'ohosArm64Main',
+          annotations: '@NativeRuntimeApi',
+          summary: '预留接口：原用于退后台/内存紧张时触发保守式内存碎片整理，当前主线为空实现。',
+          mapping: '// kotlin.native.internal.GC.conservativeCompactSchedule()（源码已注释）',
+          constraint: '调用无效果；如需在退后台触发回收请改用 KmpRuntime.triggerFullGC() 或 KPerfInfoProvider.triggerGCAsync()。',
+          source: 'ByteKMP/basic_ability/jatoxl/src/ohosArm64Main/kotlin/com/bytedance/kmp/jatoxl/KmpRuntime.kt:45-47'
+        },
+
+        // --- ArkTS SPI & JatoXL Threading (6) ---
+        {
+          id: 'arkts-hintgc',
+          module: 'arkts',
+          moduleLabel: 'ArkTS 宿主 SPI',
+          status: 'active',
+          statusLabel: '主线可用',
+          name: 'IArktsRuntimeContext.triggerHintGC()',
+          pkg: 'com.bytedance.kmp.jatoxl',
+          platform: 'ohosArm64Main (ArkTS SPI)',
+          annotations: '@ArkTsSpiClass("@kmp/basic_ability") @ArkTsExportInterface',
+          summary: '提示宿主 ArkTS VM 判断是否适合执行 Full GC：若处于交互/敏感状态则自动跳过，后台低存活率才回收。',
+          mapping: 'SPI 回调宿主 ArkTS 运行时 hintGC 能力',
+          constraint: '需通过 kmpService<IArktsRuntimeContext>() 获取实例；若宿主未注册 SPI 则返回 null。比 triggerFullGC() 更适合交互敏感场景。',
+          source: 'ByteKMP/basic_ability/jatoxl/src/ohosArm64Main/kotlin/com/bytedance/kmp/jatoxl/IArktsRuntimeContext.kt:17'
+        },
+        {
+          id: 'arkts-fullgc',
+          module: 'arkts',
+          moduleLabel: 'ArkTS 宿主 SPI',
+          status: 'active',
+          statusLabel: '主线可用',
+          name: 'IArktsRuntimeContext.triggerFullGC()',
+          pkg: 'com.bytedance.kmp.jatoxl',
+          platform: 'ohosArm64Main (ArkTS SPI)',
+          annotations: '@ArkTsSpiClass("@kmp/basic_ability") @ArkTsExportInterface',
+          summary: '强制保证在宿主 ArkTS VM 侧触发一次 Full GC。',
+          mapping: 'SPI 回调宿主 ArkTS 强制 Full GC 接口',
+          constraint: '会造成 ArkTS 线程暂停，切勿在滑动或动画渲染期间调用。',
+          source: 'ByteKMP/basic_ability/jatoxl/src/ohosArm64Main/kotlin/com/bytedance/kmp/jatoxl/IArktsRuntimeContext.kt:22'
+        },
+        {
+          id: 'arkts-memhigh',
+          module: 'arkts',
+          moduleLabel: 'ArkTS 宿主 SPI',
+          status: 'active',
+          statusLabel: '主线可用',
+          name: 'IArktsRuntimeContext.onNativeMemoryHigh()',
+          pkg: 'com.bytedance.kmp.jatoxl',
+          platform: 'ohosArm64Main (ArkTS SPI)',
+          annotations: '@ArkTsSpiClass("@kmp/basic_ability") @ArkTsExportInterface',
+          summary: '向宿主上报 Native 内存水位过高信号，触发宿主侧协同治理。',
+          mapping: 'ArkTS SPI 内存压力通知回调',
+          constraint: '依赖宿主侧实现具体的告警联动策略。',
+          source: 'ByteKMP/basic_ability/jatoxl/src/ohosArm64Main/kotlin/com/bytedance/kmp/jatoxl/IArktsRuntimeContext.kt:32'
+        },
+        {
+          id: 'arkts-degrade',
+          module: 'arkts',
+          moduleLabel: 'ArkTS 宿主 SPI',
+          status: 'active',
+          statusLabel: '主线可用',
+          name: 'IArktsRuntimeContext.triggerResourceDegrade(reason: String)',
+          pkg: 'com.bytedance.kmp.jatoxl',
+          platform: 'ohosArm64Main (ArkTS SPI)',
+          annotations: '@ArkTsSpiClass("@kmp/basic_ability") @ArkTsExportInterface',
+          summary: '按指定原因 reason 通知宿主执行资源降级（如清理缓存/降质），辅助降低内存压力。',
+          mapping: 'ArkTS SPI 资源降级回调',
+          constraint: '传入清晰的场景/原因标识，便于宿主埋点与分级降级。',
+          source: 'ByteKMP/basic_ability/jatoxl/src/ohosArm64Main/kotlin/com/bytedance/kmp/jatoxl/IArktsRuntimeContext.kt:27'
+        },
+        {
+          id: 'arkts-heapinfo',
+          module: 'arkts',
+          moduleLabel: 'ArkTS 宿主 SPI',
+          status: 'active',
+          statusLabel: '主线可用',
+          name: 'IArktsRuntimeContext.getArkTsHeapMemoryInfo() / getNativeHeapSize() 等 7 项查询',
+          pkg: 'com.bytedance.kmp.jatoxl',
+          platform: 'ohosArm64Main (ArkTS SPI)',
+          annotations: '@ArkTsSpiClass("@kmp/basic_ability") @ArkTsExportInterface',
+          summary: '批量或单项查询 ArkTS VM 堆（heapUsed/totalHeap）与 Native jemalloc 堆（size/allocated/free）字节数。',
+          mapping: '对应 ArkTS 侧 hidebug.getAppVMMemoryInfo() 与 hidebug.getNativeHeap* 系列接口',
+          constraint: '包含 getMemoryUse / getArkTsHeapAllocatedSize / getArkTsHeapTotalSize / getNativeHeapAllocatedSize / getNativeHeapFreeSize，用于判断是否接近 OOM 阈值。',
+          source: 'ByteKMP/basic_ability/jatoxl/src/ohosArm64Main/kotlin/com/bytedance/kmp/jatoxl/IArktsRuntimeContext.kt:47-88'
+        },
+        {
+          id: 'arkts-jatoxl-qos',
+          module: 'arkts',
+          moduleLabel: 'ArkTS 宿主 SPI',
+          status: 'active',
+          statusLabel: '主线可用',
+          name: 'ICreateJatoXl(): IJatoXl? & setThreadQosByThreadName / bindCpuCore',
+          pkg: 'com.bytedance.kmp.jatoxl',
+          platform: 'ohosArm64Main (ArkTS Export)',
+          annotations: '@ArkTsExportFunction / @ArkTsExportClass / @ArkTsExport',
+          summary: '配套线程调度接口：允许按线程名或 tid 调整鸿蒙 QoS（0~5）与大小核绑定，常用于压低 GC 线程或拉高渲染线程优先级。',
+          mapping: 'Cinterop 经实时信号 SIGRTMAX-5 调用 OH_QoS_SetThreadQoS / sched_setaffinity',
+          constraint: 'setThreadQosByThreadName 返回 true 仅表示信号发出，不保证落地完成；8 核机型不支持绑超大核会自动降级至中核。',
+          source: 'ByteKMP/basic_ability/jatoxl/src/ohosArm64Main/kotlin/com/bytedance/kmp/jatoxl/IJatoXl.kt:7-53'
+        },
+
+        // --- KPerf & FFI Bridge (5) ---
+        {
+          id: 'kperf-trigger',
+          module: 'kperf',
+          moduleLabel: 'KPerf & 跨端桥接',
+          status: 'active',
+          statusLabel: '主线可用',
+          name: 'KPerfInfoProvider.triggerGC()',
+          pkg: 'com.bytedance.kmp.performance.api',
+          platform: 'commonMain (OHOS / iOS / Android)',
+          annotations: 'Public Object API',
+          summary: '同步阻塞触发一次 Full GC，用于端侧内存紧张时主动释放 KMP 虚拟堆内存。',
+          mapping: 'collectMemoryThresholdGc() → OHOS/iOS 调 GC.collect()，Android 调 Runtime.getRuntime().gc()',
+          constraint: '同步等待 GC 完成，严禁在 UI 主线程直接调用；主线程入口请使用 triggerGCAsync()。',
+          source: 'ByteKMP/basic_ability/performance/src/commonMain/kotlin/com/bytedance/kmp/performance/api/KPerfInfoProvider.kt:47-49'
+        },
+        {
+          id: 'kperf-trigger-async',
+          module: 'kperf',
+          moduleLabel: 'KPerf & 跨端桥接',
+          status: 'active',
+          statusLabel: '主线可用',
+          name: 'suspend KPerfInfoProvider.triggerGCAsync()',
+          pkg: 'com.bytedance.kmp.performance.api',
+          platform: 'commonMain (OHOS / iOS / Android)',
+          annotations: 'Public Suspend API',
+          summary: '自动切换至 Dispatchers.Default 后台线程执行 Full GC，避免阻塞主线程。',
+          mapping: 'withContext(Dispatchers.Default) { collectMemoryThresholdGc() }',
+          constraint: '虽在后台线程等待，但 K/N GC 自身仍包含短时 STW 暂停阶段，建议在滑动停止后调用。',
+          source: 'ByteKMP/basic_ability/performance/src/commonMain/kotlin/com/bytedance/kmp/performance/api/KPerfInfoProvider.kt:54-58'
+        },
+        {
+          id: 'kperf-meminfo',
+          module: 'kperf',
+          moduleLabel: 'KPerf & 跨端桥接',
+          status: 'active',
+          statusLabel: '主线可用',
+          name: 'KPerfInfoProvider.getMemoryInfo() / suspend getMemoryInfoImmediately()',
+          pkg: 'com.bytedance.kmp.performance.api',
+          platform: 'commonMain (OHOS / iOS / Android)',
+          annotations: 'Public Object API',
+          summary: '读取最近缓存的 KPerfMemoryData 或即时采集一次包含 GC 统计、堆内存和系统内存的快照。',
+          mapping: '读取内部缓存或异步采集 getGCInfo() + 平台内存指标',
+          constraint: 'getMemoryInfoImmediately() 耗时较长，需在协程后台调用。',
+          source: 'ByteKMP/basic_ability/performance/src/commonMain/kotlin/com/bytedance/kmp/performance/api/KPerfInfoProvider.kt:15-37'
+        },
+        {
+          id: 'kperf-threshold',
+          module: 'kperf',
+          moduleLabel: 'KPerf & 跨端桥接',
+          status: 'active',
+          statusLabel: '主线可用',
+          name: 'MemoryThresholdActions.handle(memoryInfo, config, scope)',
+          pkg: 'com.bytedance.kmp.performance.api',
+          platform: 'commonMain (OHOS / iOS / Android)',
+          annotations: 'Public Object API',
+          summary: '当 memoryUsageBeforeHeap >= memThresholdMB 且满足 gcIntervalMin 冷却间隔时，经 Mutex 串行调度后台 GC 与 Heap Dump。',
+          mapping: 'actionMutex.withLock → Dispatchers.Default 执行 GC.collect() → 持久化 last_threshold_gc_timestamp → DumpUpload（支持 gcBeforeDump 预回收）',
+          constraint: '使用 KV 持久化冷却时间戳避免反复触发重操作；串行锁确保 GC 与 Heap Dump 绝不并发冲撞。',
+          source: 'ByteKMP/basic_ability/performance/src/commonMain/kotlin/com/bytedance/kmp/performance/api/MemoryThresholdActions.kt:21-122'
+        },
+        {
+          id: 'ffi-ios-bridge',
+          module: 'kperf',
+          moduleLabel: 'KPerf & 跨端桥接',
+          status: 'active',
+          statusLabel: '主线可用',
+          name: 'triggerKmpGC() / getKmpMemoryInfoJson() / getKmpMemoryInfoImmediatelyJson()',
+          pkg: 'com.bytedance.bytekmp',
+          platform: 'iosMain (FFI Export)',
+          annotations: '@KotlinExportFunction',
+          summary: '暴露给原生宿主的 FFI 运行时桥接函数，支持触发 KMP Full GC 并以 JSON 格式拉取内存与 GC 统计。',
+          mapping: '委托 KPerfInfoProvider.triggerGC() / getMemoryInfo() / runBlocking { getMemoryInfoImmediately() }',
+          constraint: 'triggerKmpGC 与 getKmpMemoryInfoImmediatelyJson 均为同步阻塞实现，原生调用方必须在后台队列执行。',
+          source: 'ByteKMP/app/shared/src/iosMain/kotlin/com/bytedance/bytekmp/KmpRuntimeBridge.kt:29-64'
+        },
+
+        // --- DevTools RPC (1) ---
+        {
+          id: 'devtools-rpc',
+          module: 'devtools',
+          moduleLabel: 'DevTools 诊断',
+          status: 'active',
+          statusLabel: '主线可用',
+          name: 'RuntimeMemory RPC · METHOD_RUNTIME_MEMORY_GET',
+          pkg: 'com.bytedance.kmp.devtool.ability',
+          platform: 'ohosArm64Main',
+          annotations: 'DevtoolRpcServer Handler (Schema v1)',
+          summary: '向 DevTools 客户端暴露最近一次已完成 GC 的详细停顿、堆变化与 Root 引用集合 JSON 快照。',
+          mapping: 'kotlin.native.runtime.GC.lastGCInfo → epoch, start/endTimeNs, firstPause/secondPauseStart&EndTimeNs, heapBefore/AfterBytes, markedCount, 4 类 root*Count',
+          constraint: 'semantics = "lastCompletedGc"；若进程尚未完成任何 GC 则返回 available=false (reason="noCompletedGc")。',
+          source: 'ByteKMP/basic_ability/devtools/src/ohosArm64Main/kotlin/com/bytedance/kmp/devtool/ability/RuntimeMemory.ohos.kt:8-49'
+        },
+
+        // --- Legacy SmartGC & K/N Runtime (2) ---
+        {
+          id: 'kn-appstate',
+          module: 'legacy',
+          moduleLabel: '历史 SmartGC & K/N 底层',
+          status: 'legacy',
+          statusLabel: '底层保留 / 主线未调',
+          name: 'GC.onAppStateChange(state: Int)',
+          pkg: 'kotlin.native.runtime / kotlin.native.internal',
+          platform: 'K/N 2.1.21-eap-10094 stdlib',
+          annotations: '@NativeRuntimeApi (ByteKMP 定制编译器扩展)',
+          summary: '接收应用/UI 忙闲状态（0=Idle, 1=Busy, 2=IdleStable），在 Busy 时将 <15s 的定时 GC 间隔拉长至 15s，空闲后按条件恢复并触发普通 GC。',
+          mapping: '链接至 ohos_arm64/native/mm.bc 内部 SmartGC 状态机',
+          constraint: '属于 ByteKMP 定制 K/N 2.1.21-eap 扩展接口（上游 JetBrains Kotlin/Native 标准库无此 API）；当前 Compose 1.9.3 主线未调用。',
+          source: '.konan/kotlin-native-prebuilt-macos-aarch64-2.1.21-eap-10094/klib/common/stdlib & ohos_arm64/native/mm.bc'
+        },
+        {
+          id: 'compose-smartgc-hook',
+          module: 'legacy',
+          moduleLabel: '历史 SmartGC & K/N 底层',
+          status: 'legacy',
+          statusLabel: '仅历史分支',
+          name: 'handleComposeStateChange(state: Int) & AdaptiveIdleDetector',
+          pkg: 'androidx.compose.runtime',
+          platform: 'commonMain + nativeMain (历史分支)',
+          annotations: 'expect / actual fun',
+          summary: '历史 SmartGC 在 Compose Runtime 中的自动桥接入口与 300ms 自适应空闲检测器，将 Recomposer 状态流映射为 0/1/2 上报给 K/N 运行时。',
+          mapping: 'ActualNative.native.kt → kotlin.native.internal.GC.onAppStateChange(state)（Android/Desktop/JS 为空实现）',
+          constraint: '仅存在于 origin/p/tangxiangrun/nd_smartgc_trigger、origin/p/wanyuzhen/idle_gc_v2、origin/dev/202_smartgc 等历史分支，dev/v1.9.3 主线已移除。',
+          source: 'compose-multiplatform-core (Commits: b24a10cfaac, 511c704a14e, e046a0137eb)'
+        }
+      ];
+
+      let activeModule = 'all';
+      let activeStatus = 'all';
+      let searchQuery = '';
+      const expandedIds = new Set();
+
+      const apiListEl = document.getElementById('api-list');
+      const apiCountEl = document.getElementById('api-count-label');
+      const toggleAllBtn = document.getElementById('api-toggle-all');
+
+      function statusBadgeClass(status) {
+        if (status === 'active') return 'pill-success';
+        if (status === 'noop') return 'pill-error';
+        return 'pill-warning';
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      function getFilteredApis() {
+        const q = searchQuery.trim().toLowerCase();
+        return apiCatalog.filter((item) => {
+          if (activeModule !== 'all' && item.module !== activeModule) return false;
+          if (activeStatus !== 'all' && item.status !== activeStatus) return false;
+          if (!q) return true;
+          const haystack = [
+            item.name,
+            item.pkg,
+            item.moduleLabel,
+            item.platform,
+            item.annotations,
+            item.summary,
+            item.mapping,
+            item.constraint,
+            item.source
+          ].join(' ').toLowerCase();
+          return haystack.includes(q);
+        });
+      }
+
+      function renderApiList() {
+        const items = getFilteredApis();
+        apiCountEl.textContent = '显示 ' + items.length + ' / ' + apiCatalog.length + ' 个接口（点击任意卡片展开底层映射、线程约束与源码位置）';
+
+        const allVisibleExpanded = items.length > 0 && items.every((i) => expandedIds.has(i.id));
+        toggleAllBtn.textContent = allVisibleExpanded ? '全部收起' : '全部展开';
+
+        if (items.length === 0) {
+          apiListEl.innerHTML =
+            '<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-8 text-center text-sm text-[var(--muted-foreground)]">' +
+              '没有匹配的接口，请尝试清除搜索词或切换模块/状态筛选条件。' +
+            '</div>';
+          return;
+        }
+
+        apiListEl.innerHTML = items.map((item) => {
+          const isOpen = expandedIds.has(item.id);
+          return (
+            '<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl overflow-hidden">' +
+              '<button type="button" data-api-id="' + item.id + '" class="api-row-btn w-full text-left p-4 hover:bg-[var(--secondary)] transition-colors cursor-pointer">' +
+                '<div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">' +
+                  '<div class="min-w-0 space-y-1">' +
+                    '<div class="flex flex-wrap items-center gap-2">' +
+                      '<span class="px-2 py-0.5 rounded border text-xs font-medium pill-primary">' + escapeHtml(item.moduleLabel) + '</span>' +
+                      '<span class="px-2 py-0.5 rounded border text-xs font-medium ' + statusBadgeClass(item.status) + '">' + escapeHtml(item.statusLabel) + '</span>' +
+                      '<span class="text-xs font-mono text-[var(--muted-foreground)]">' + escapeHtml(item.platform) + '</span>' +
+                    '</div>' +
+                    '<div class="font-mono text-sm font-semibold text-[var(--foreground)] break-all">' + escapeHtml(item.name) + '</div>' +
+                  '</div>' +
+                  '<div class="flex items-center gap-2 shrink-0 text-xs text-[var(--muted-foreground)]">' +
+                    '<span>' + (isOpen ? '收起详情' : '查看详情') + '</span>' +
+                    '<svg class="w-4 h-4 transition-transform ' + (isOpen ? 'rotate-180' : '') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">' +
+                      '<path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />' +
+                    '</svg>' +
+                  '</div>' +
+                '</div>' +
+                '<p class="mt-2 text-xs text-[var(--muted-foreground)] leading-relaxed">' + escapeHtml(item.summary) + '</p>' +
+              '</button>' +
+              (isOpen ? (
+                '<div class="px-4 pb-4 pt-3 border-t border-[var(--card-border)] bg-[var(--content)] grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">' +
+                  '<div class="space-y-1">' +
+                    '<div class="text-[var(--muted-foreground)] font-medium">包名与注解</div>' +
+                    '<div class="font-mono text-[var(--code-foreground)] break-all">' + escapeHtml(item.pkg) + '</div>' +
+                    '<div class="font-mono text-[var(--muted-foreground)] break-all">' + escapeHtml(item.annotations) + '</div>' +
+                  '</div>' +
+                  '<div class="space-y-1">' +
+                    '<div class="text-[var(--muted-foreground)] font-medium">底层实现映射</div>' +
+                    '<div class="font-mono text-[var(--code-foreground)] break-all leading-relaxed">' + escapeHtml(item.mapping) + '</div>' +
+                  '</div>' +
+                  '<div class="space-y-1">' +
+                    '<div class="text-[var(--muted-foreground)] font-medium">线程安全与调用边界</div>' +
+                    '<div class="text-[var(--foreground)] leading-relaxed">' + escapeHtml(item.constraint) + '</div>' +
+                  '</div>' +
+                  '<div class="space-y-1">' +
+                    '<div class="text-[var(--muted-foreground)] font-medium">本地源码位置</div>' +
+                    '<div class="font-mono text-[var(--muted-foreground)] break-all">' + escapeHtml(item.source) + '</div>' +
+                  '</div>' +
+                '</div>'
+              ) : '') +
+            '</div>'
+          );
+        }).join('');
+
+        apiListEl.querySelectorAll('.api-row-btn').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const id = btn.dataset.apiId;
+            if (expandedIds.has(id)) {
+              expandedIds.delete(id);
+            } else {
+              expandedIds.add(id);
+            }
+            renderApiList();
+          });
+        });
+      }
+
+      document.getElementById('api-search').addEventListener('input', (e) => {
+        searchQuery = e.target.value;
+        renderApiList();
+      });
+
+      document.getElementById('api-status-filter').addEventListener('change', (e) => {
+        activeStatus = e.target.value;
+        renderApiList();
+      });
+
+      document.querySelectorAll('.api-mod-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          activeModule = btn.dataset.module;
+          document.querySelectorAll('.api-mod-btn').forEach((b) => {
+            const active = b.dataset.module === activeModule;
+            b.classList.toggle('filter-active', active);
+            b.classList.toggle('filter-inactive', !active);
+          });
+          renderApiList();
+        });
+      });
+
+      toggleAllBtn.addEventListener('click', () => {
+        const items = getFilteredApis();
+        const allExpanded = items.length > 0 && items.every((i) => expandedIds.has(i.id));
+        if (allExpanded) {
+          items.forEach((i) => expandedIds.delete(i.id));
+        } else {
+          items.forEach((i) => expandedIds.add(i.id));
+        }
+        renderApiList();
+      });
+
+      renderApiList();
+
+      // =====================================================================
+      // 5. TAB 4: COPY CODE RECIPES
+      // =====================================================================
+      document.querySelectorAll('.copy-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const target = document.getElementById(btn.dataset.copy);
+          if (!target) return;
+          const text = target.textContent || '';
+          const finish = () => {
+            const orig = btn.textContent;
+            btn.textContent = '已复制';
+            btn.classList.add('pill-success');
+            setTimeout(() => {
+              btn.textContent = orig;
+              btn.classList.remove('pill-success');
+            }, 1400);
+          };
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(finish).catch(finish);
+          } else {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            try { document.execCommand('copy'); } catch (_) {}
+            document.body.removeChild(ta);
+            finish();
+          }
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
