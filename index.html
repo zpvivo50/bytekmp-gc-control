@@ -158,7 +158,17 @@
     .version .mono { font-size: 13px; color: var(--subtle) }
     .version h3 { font-size: 19px; margin: 13px 0 7px }
     .version p { font-size: 14px }
-    .version .path { margin: 17px 0 0; font: 13px/1.7 var(--mono); border-top: 1px solid var(--rule); padding-top: 13px }
+    .version .path { --accent: var(--blue); list-style: none; margin: 16px 0 0; padding: 13px 0 0; border-top: 1px solid var(--rule) }
+    .current .path { --accent: var(--teal) }
+    .path li { position: relative; margin: 0; padding: 0 0 12px 20px; font-size: 13px; line-height: 1.6 }
+    .path li:last-child { padding-bottom: 0 }
+    .path li::before { position: absolute; left: 0; top: 7px; content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--accent) }
+    .path li:not(:last-child)::after { position: absolute; top: 17px; bottom: -5px; left: 3px; content: ''; border-left: 2px solid var(--rule) }
+    .path a { color: var(--accent); font: 550 13px/1.6 var(--mono); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: color-mix(in srgb, var(--accent) 35%, transparent) }
+    .path a:hover { text-decoration-color: currentColor }
+    .path .action { display: block; margin-top: 2px }
+    .version .outcome { font-size: 13px; margin-top: 14px; padding: 10px 12px; background: var(--shade); border-radius: 8px }
+    #versions { scroll-margin-top: 18px }
     details { border-bottom: 1px solid var(--rule) }
     details:last-child { border-bottom: 0 }
     summary { list-style: none; display: flex; align-items: center; gap: 14px; padding: 18px 0; font-weight: 570 }
@@ -264,6 +274,17 @@
       .tools a { font-size: 12px }
       nav { font-size: 13px }
     }
+    .trace-facts { margin-top: 12px; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; font-size: 14px }
+    .trace-facts > div { min-width: 0; border-left: 2px solid var(--rule); padding: 0 0 0 13px }
+    .trace-facts dt { font-size: 12px; color: var(--muted) }
+    .trace-facts dd { color: var(--ink); font-weight: 560 }
+    .trace-facts .changed { color: var(--teal) }
+    .versions-panel { margin-bottom: 28px }
+    #call-chain details:target > summary { color: var(--blue) }
+    @media (max-width: 825px) {
+      .trace-facts { grid-template-columns: 1fr; gap: 8px }
+      .trace-facts > div { display: grid; grid-template-columns: 92px 1fr; align-items: baseline; padding-left: 9px }
+    }
   </style>
 </head>
 <body>
@@ -288,13 +309,56 @@
   <main class="wrap">
     <section class="intro" data-view="arch">
       <div class="kicker">HarmonyOS &nbsp;/&nbsp; Kotlin/Native</div>
-      <h1>滑动期间的 GC 调控</h1>
-      <p><strong>ByteKMP 1.9.3 主线不会默认在滑动时延后 GC。</strong>历史发布包 1.6.10-ohos-nd.140 曾在框架内根据 Compose 忙闲状态调整定时 GC 间隔。两个版本在内存分配达到阈值时都可能触发回收。</p>
+      <h1>滑动时，谁改了 GC 间隔？</h1>
+      <p><strong>旧版 SmartGC 根据 Compose 忙闲状态直接改写定时间隔。<code>schedule()</code> 只负责请求回收。</strong><br>在 1.9.3 主线中，列表滚动回调用于性能监控和 Trace，没有接入这套自动调节。<a href="#versions" class="link">对照两版调用链 ↓</a></p>
+    </section>
+    <section class="versions-panel" data-view="arch" aria-labelledby="versions">
+      <div class="spread section-title">
+        <h2 id="versions">框架接入情况</h2>
+        <div class="row">
+          <a href="#evidence" class="link">查看核验依据 ↓</a>
+          <a href="#cpf" class="link">CPF 接入估算 →</a>
+        </div>
+      </div>
+      <div class="cols">
+        <article class="panel version current">
+          <div class="spread"><span class="tag teal">主仓 · develop</span><span class="mono">1.9.3-bytekmp.44</span></div>
+          <h3>滚动回调用于性能监控</h3>
+          <p>拖动和惯性滚动会启停帧率、预取监控，并切换 FFI Trace 状态。定制运行时仍提供 GC 入口，所查列表回调没有调用它。</p>
+          <ol class="path" aria-label="主线滚动监控，点击函数查看说明">
+            <li><a href="#scroll-signal">onPreScroll</a> → <a href="#scroll-signal">onPreFling</a> → <a href="#scroll-signal">onPostFling</a>
+              <span class="action">识别拖动、松手后的惯性滚动和滚动结束。</span></li>
+            <li><a href="#scroll-signal">ScrollWrapper</a>
+              <span class="action">状态变化经过 50 ms 防抖和去重，再通知页面。</span></li>
+            <li><a href="#scroll-trace">KPerfViewWrapper</a>
+              <span class="action">根据 isScrolling 启停帧率和预取监控。</span></li>
+            <li><a href="#scroll-trace">KPerfContext</a> · <a href="#scroll-trace">FFITraceContext</a>
+              <span class="action">更新性能状态，滚动结束时刷新 Trace 数据。</span></li>
+          </ol>
+          <p class="outcome"><strong>GC 间隔保持原值。</strong>这条监控路径中的 <code>setIdle()</code> 只修改 KPerf 状态。</p>
+        </article>
+        <article class="panel version">
+          <div class="spread"><span class="tag">历史模板 · 已发布</span><span class="mono">1.6.10-ohos-nd.140</span></div>
+          <h3>框架曾根据 UI 忙闲调整定时 GC</h3>
+          <p>检测器监听所在 Recomposer 的忙闲变化。滑动引起的重组或惯性动画可能触发它，其他动画也可以。</p>
+          <ol class="path" aria-label="历史 SmartGC 调用链，点击函数查看说明">
+            <li><a href="#compose-state">Recomposer._state</a> → <a href="#compose-state">AdaptiveIdleDetector</a>
+              <span class="action">观察到离开 Idle 时上报 Busy，回到 Idle 后开始空闲计时。</span></li>
+            <li><a href="#native-bridge">handleComposeStateChange</a> → <a href="#native-bridge">GC.onAppStateChange</a>
+              <span class="action">Native 桥接传递状态编号，繁忙为 1，空闲为 0，稳定空闲为 2。</span></li>
+            <li><a href="#interval-write">SmartGC::onAppStateChange(1)</a>
+              <span class="action">当前间隔低于 15 秒时，保存旧值，直接把 <code>regularGCInterval</code> 改为 15 秒。</span></li>
+            <li><a href="#interval-restore">Idle(0)</a> 或 <a href="#interval-restore">IdleStable(2)</a>
+              <span class="action">连续空闲 300 ms 后恢复。若距进入 Busy 已满 300 ms 且距上次处理稳定空闲超过 5 秒，普通 Idle 即可提前恢复。</span></li>
+          </ol>
+          <p class="outcome"><strong>先恢复间隔，再判断是否请求回收。</strong>距最近一次 GC 记录超过 10 秒，才可能调用 <a href="#gc-request"><code>GCScheduler::schedule()</code></a>。</p>
+        </article>
+      </div>
     </section>
     <section class="intro" data-view="sim" hidden>
       <div class="kicker">SmartGC &nbsp;/&nbsp; Timing</div>
       <h1>一次滑动，三种调度策略</h1>
-      <p>选择阶段，观察同一段拖动和惯性滚动中，定时 GC 的间隔何时变化。时间为示例输入，各阶段等宽展示。</p>
+      <p>选择阶段，分别查看 Compose 通知、定时间隔写入和主动回收请求。示例假设拖动和惯性动画都引起了忙闲切换。</p>
     </section>
     <section class="panel" data-view="arch sim" aria-labelledby="chart-title">
       <div id="settings" data-view="sim" hidden>
@@ -304,7 +368,7 @@
           <button class="chip" data-mode="skiko" aria-pressed="false">Skiko 手动接入</button>
         </div>
         <div class="spread settings">
-          <label class="row" id="age-label">距上次稳定空闲和主动调度的时间
+          <label class="row" id="age-label">拖动前的稳定空闲与 GC 记录
             <select id="age">
               <option value="2000">2 秒 · 等待稳定空闲</option>
               <option value="7000">7 秒 · 可提前恢复</option>
@@ -332,8 +396,13 @@
           <p id="phase-description"></p>
         </figcaption>
       </figure>
+      <dl class="trace-facts" id="trace-facts" aria-live="polite">
+        <div><dt>Compose 通知</dt><dd id="trace-input"></dd></div>
+        <div><dt>定时间隔写入</dt><dd id="trace-write"></dd></div>
+        <div><dt>SmartGC 主动回收</dt><dd id="trace-request"></dd></div>
+      </dl>
       <div class="spread chart-note" data-view="arch">
-        <span class="note">示意场景采用 10 秒初始间隔。选择阶段查看策略，曲线表示配置值，各阶段等宽。</span>
+        <span class="note">示例中，拖动前 2 秒发生过稳定空闲和 GC。时间为假设输入，各阶段等宽，曲线表示定时配置。</span>
         <a href="#sim" class="link" id="go-sim">逐步推演 →</a>
       </div>
       <div class="spread chart-note" data-view="sim" hidden>
@@ -346,55 +415,68 @@
       </div>
     </section>
     <div data-view="arch">
-      <section class="section" aria-labelledby="versions">
+      <section class="section" id="call-chain">
         <div class="spread section-title">
-          <h2 id="versions">框架接入情况</h2>
-          <div class="row">
-            <a href="#evidence" class="link">查看核验依据 ↓</a>
-            <a href="#cpf" class="link">CPF 接入估算 →</a>
-          </div>
+          <h2>从滚动信号追到运行时</h2>
+          <a href="#versions" class="link">返回两版调用链 ↑</a>
         </div>
-        <div class="cols">
-          <article class="panel version current">
-            <div class="spread"><span class="tag teal">主仓 · develop</span><span class="mono">1.9.3-bytekmp.44</span></div>
-            <h3>滚动回调用于性能监控</h3>
-            <p>拖动和惯性滚动会启停帧率、预取监控，并切换 FFI Trace 状态。定制运行时仍提供 GC 入口，所查列表回调没有调用它。</p>
-            <p class="path">ScrollWrapper → KPerfViewWrapper → 监控与 Trace</p>
-          </article>
-          <article class="panel version">
-            <div class="spread"><span class="tag">历史模板 · 已发布</span><span class="mono">1.6.10-ohos-nd.140</span></div>
-            <h3>框架曾根据 UI 忙闲调整定时 GC</h3>
-            <p>检测到繁忙时，SmartGC 将低于 15 秒的间隔调至 15 秒。空闲时按条件恢复。其他动画和重组也能触发这套逻辑。</p>
-            <p class="path">Recomposer → AdaptiveIdleDetector → SmartGC</p>
-          </article>
-        </div>
-      </section>
-      <section class="section">
-        <h2 class="section-title">从滚动信号追到运行时</h2>
         <div class="panel stack">
-          <details open>
-            <summary><span class="tag teal">主仓</span>列表如何识别拖动和惯性滚动？</summary>
+          <details id="scroll-signal" open>
+            <summary><span class="tag teal">主仓</span>列表在哪里识别拖动、惯性滚动和结束？</summary>
             <div>
-              <p><code>ScrollWrapper</code> 通过嵌套滚动回调更新两个布尔值。拖动为 <code>(true, true)</code>，松手进入 Fling 后为 <code>(true, false)</code>，结束为 <code>(false, false)</code>。第一个值表示滚动，第二个值表示触摸。</p>
-              <p class="note">ScrollWrapper.kt 第 37–65、94–110 行 · 状态通知防抖 50 ms，触摸滚动 500 ms 无新事件时尝试结束。KPerfViewWrapper.kt 第 312–327 行消费该状态。</p>
+              <p><code>ScrollWrapper</code> 通过嵌套滚动回调维护滚动和触摸两个标志。拖动时 <code>onPreScroll</code> 对应两个标志都为真。松手进入 <code>onPreFling</code> 后仍在滚动，触摸标志已清除。<code>onPostFling</code> 再清除滚动标志。</p>
+              <p class="note">ScrollWrapper.kt 第 37–65、94–110 行 · 状态通知防抖 50 ms，触摸滚动 500 ms 无新事件时尝试结束。</p>
             </div>
           </details>
-          <details>
-            <summary><span class="tag">旧版</span>为什么松手后还可能保持 15 秒的间隔？</summary>
+          <details id="scroll-trace">
+            <summary><span class="tag teal">主仓</span>滚动结束时的 setIdle() 会恢复 GC 间隔吗？</summary>
             <div>
-              <p><code>Recomposer</code> 有待处理的重组或下一帧等待者时，可能离开 Idle。检测器上报 <code>Busy(1)</code>，回到空闲立即上报 <code>Idle(0)</code>。空闲持续 300 ms 后才上报 <code>IdleStable(2)</code>，重新变忙会取消待发送的通知。</p>
-              <p class="note">Recomposer.kt 第 238、343、1596–1597、1618–1651 行 · 检测器上下限均为 300 ms。普通 Idle 也可能提前恢复，所以无法保证整个 Fling 都被覆盖。</p>
+              <p>不会。<code>KPerfViewWrapper</code> 按滚动状态启停帧率和预取监控，并通知 FFI Trace。这里的 <code>setIdle()</code> 更新 KPerf 的性能状态。所查主线回调没有向 SmartGC 上报忙闲，也没有读写定时 GC 间隔。</p>
+              <p class="note">KPerfViewWrapper.kt 第 312–327 行 · 主线 Native 2.1.21-eap-10094 仍保留 SmartGC 入口，需要上层主动上报。</p>
             </div>
           </details>
-          <details>
-            <summary><span class="tag">运行时</span>300 ms、5 秒和 10 秒分别控制什么？</summary>
+          <details id="compose-state">
+            <summary><span class="tag">旧版</span>为什么有些滑动没有新的 Busy，其他动画却能触发？</summary>
             <div>
+              <p><code>AdaptiveIdleDetector</code> 观察 <code>Recomposer._state</code>，没有读取列表的 <code>isScrollInProgress</code>。拖动引起重组，或惯性动画等待下一帧，都可能使 Recomposer 离开 Idle。其他动画也可能产生同样的信号。</p>
+              <p>检测器跳过首次采样并去重。若界面本来就忙，或滚动只触发布局，可能没有新的 Busy。松手后惯性动画还在运行，也可能继续保持繁忙。</p>
+              <p class="note">Recomposer.kt 第 238–248、343–352、1596–1597、1618–1652 行 · 1.6.10-ohos-nd.140</p>
+            </div>
+          </details>
+          <details id="native-bridge">
+            <summary><span class="tag">旧版</span>Compose 如何把忙闲状态传给 Native？</summary>
+            <div>
+              <p>离开 Idle 时，检测器上报 <code>Busy(1)</code>。回到空闲时立即上报 <code>Idle(0)</code>，连续空闲 300 ms 后再上报 <code>IdleStable(2)</code>。中间再次变忙会取消这次延迟通知。</p>
+              <p><code>handleComposeStateChange</code> 将状态编号传给 <code>GC.onAppStateChange</code>，由运行时的 <code>SmartGC::onAppStateChange</code> 决定是否改写间隔。</p>
+              <p class="note">Recomposer.kt 第 240–242、1618–1652 行 · ActualNative.native.kt 第 89 行 · GC.kt 第 62–63 行</p>
+            </div>
+          </details>
+          <details id="interval-write">
+            <summary><span class="tag">旧版</span>谁把 10 秒改成 15 秒？会调用 schedule() 吗？</summary>
+            <div>
+              <p><strong>SmartGC 直接写入定时间隔，不调用 schedule()。</strong>旧模板的 Native 2.0.20-ea-2030 默认开启 SmartGC。收到 Busy 时，如果当前值小于 15 秒，运行时会保存原值，再把 <code>regularGCInterval</code> 对应的字段设为 15 秒。10 秒是本例的原值。</p>
+              <p>该操作不会从按下手指起重新计时。即使滑动还没结束，达到分配阈值或收到显式请求仍可能触发 GC。</p>
+              <p class="note">mm.bc · SmartGC::onAppStateChange 的 Busy 分支。手动接口可对照 KmpRuntime.kt 第 31–33 行的 setGcInterval 和第 38–40 行的 triggerFullGC。</p>
+            </div>
+          </details>
+          <details id="interval-restore">
+            <summary><span class="tag">旧版</span>什么时候恢复原间隔？两个 300 ms 从哪里开始算？</summary>
+            <div>
+              <p>运行时先检查距最近一次进入 Busy 是否已满 300 ms。满足这一条件后，有两种恢复时机。</p>
               <ul>
-                <li>从最近一次进入 Busy 到收到 Idle 不足 300 ms 时，运行时跳过这次恢复判断。这个计时起点与 Compose 的连续空闲计时不同。</li>
-                <li>若已满 300 ms，且距上次处理稳定空闲超过 5 秒，普通 Idle 也可以提前恢复。IdleStable 满足 300 ms 条件后可直接恢复。</li>
-                <li>恢复间隔后，距 SmartGC 自身上次调度或初始化超过 10 秒，才进入主动回收判断。旧运行时还按堆状态选择普通回收或保守式内存整理。</li>
+                <li><strong>稳定空闲</strong>　Compose 从进入空闲起连续计时 300 ms，发出 <code>IdleStable(2)</code>。运行时恢复保存值，本例回到 10 秒。</li>
+                <li><strong>提前恢复</strong>　如果距上次处理稳定空闲已超过 5 秒，收到普通 <code>Idle(0)</code> 就能恢复，无需再等连续空闲 300 ms。</li>
               </ul>
-              <p class="note">旧模板的 Native 2.0.20-ea-2030 默认开启 SmartGC。主仓的 2.1.21-eap-10094 仍保留上述时间判断，满足条件后调用 triggerNormalGC()，但需上层主动上报状态。两版恢复时，若内部保存的间隔达到或超过 15 秒，就会将该值重置为 10 秒。</p>
+              <p>例如最后一次 Busy 在 +200 ms，回到 Idle 在 +780 ms。此时已过 580 ms，若上次稳定空闲距今仅 2.78 秒，就要等到 +1080 ms 才恢复。若此前已经超过 5 秒，则在 +780 ms 即可恢复。</p>
+              <p class="note">Recomposer.kt 第 1647–1652 行 · mm.bc 的空闲分支。恢复缓存初始为 10 秒。若进入 Busy 时原间隔已达 15 秒，运行时不会重新保存，后续可能写回旧缓存。缓存本身达到或超过 15 秒时回退到 10 秒。</p>
+            </div>
+          </details>
+          <details id="gc-request">
+            <summary><span class="tag">旧版</span>恢复间隔后，一定会调用 schedule() 吗？</summary>
+            <div>
+              <p><strong>恢复配置和发起回收分两步执行。</strong>在这条忙闲通知路径中，运行时先恢复间隔，再检查距最近一次 GC 记录是否超过 10 秒。满足条件才按堆状态选择普通回收或保守式内存整理，调用 <code>GCScheduler::schedule()</code> 提交请求。</p>
+              <p>最近 GC 的时间记录在初始化时设置，SmartGC 发起调度和 CMS 完成回收也会更新它。超过 10 秒本身不会触发这条空闲路径。请求提交时间也不能当作实际停顿时间。</p>
+              <p class="note">mm.bc · SmartGC::onAppStateChange 的恢复与调度分支。<a href="#sim">推演 2 秒、7 秒、12 秒三种情况 →</a></p>
             </div>
           </details>
           <details>
@@ -414,7 +496,7 @@
         </div>
       </section>
       <section class="section" id="evidence">
-        <div class="spread section-title"><h2>版本与核验依据</h2><span class="note">本地快照及发布产物 · 2026-12-13</span></div>
+        <div class="spread section-title"><h2>版本与核验依据</h2><span class="note">核对版本与产物 · 2026-12-15</span></div>
         <div class="panel stack">
           <details open>
             <summary>主仓和历史发布包分别有哪些证据？</summary>
@@ -453,7 +535,7 @@
           <dt>分配阈值</dt><dd id="allocation-path"></dd>
           <dt>显式请求</dt><dd>调用方仍可请求回收。<code>GC.schedule()</code> 提交后返回，<code>GC.collect()</code> 等待回收完成。</dd>
         </dl>
-        <p class="note chart-note">示例假设上次稳定空闲与主动调度发生在同一时刻，所选时长以拖动开始为基准。达到主动调度条件时假设请求成功。实际 GC 起止和暂停时长需要真机采集。</p>
+        <p class="note chart-note">示例假设拖动开始前，上次稳定空闲与最近 GC 的记录时间相同。两者在真机上独立更新。勾选分配阈值只展示另一条调度路径，不模拟回收完成。</p>
       </section>
     </div>
     <section data-view="apis" hidden>
@@ -651,36 +733,42 @@ suspend fun sampleAfterMemoryWarning() {
 
     function smartGcSeries(age) {
       let interval = 10;
+      let saved = interval;
       let lastBusy = 0;
       // Both clocks start at the same example time so their different tests are visible.
       let lastStable = -age;
-      let lastRequest = -age;
+      let lastGcRecord = -age;
       return phases.map(({ signal, time }, index) => {
         if (index === 0) return { interval, text: '初始间隔为 10 秒，等待 Compose 状态变化。' };
         if (signal === 'Busy') {
           lastBusy = time;
-          interval = Math.max(interval, 15);
+          const changed = interval < 15;
+          if (changed) {
+            saved = interval;
+            interval = 15;
+          }
           const text = index === 1
-            ? '旧版上报 Busy(1)，将定时 GC 间隔从 10 秒调到 15 秒。主线仅记录滚动状态。'
-            : '示例中的 Fling 使 Compose 再次繁忙，取消了待发送的稳定空闲通知。旧版维持 15 秒，主线仍为 10 秒。';
-          return { interval, text };
+            ? '示例中拖动导致 Compose 从 Idle 进入繁忙。Native 保存 10 秒并写入 15 秒，未调用 schedule()。'
+            : '松手后，惯性动画使 Compose 再次繁忙。刚才只空闲了 80 ms，检测器取消稳定空闲通知，间隔继续保持 15 秒。';
+          return { interval, text, write: changed ? '保存 10 s，写入 15 s' : '' };
         }
         const busyAge = time - lastBusy;
         if (busyAge < 300) {
           return { interval, text: 'Compose 立即上报 Idle(0)。距进入 Busy 仅 ' + busyAge + ' ms，运行时先保留间隔，检测器开始等待连续空闲。' };
         }
         if (signal === 'Idle' && time - lastStable <= 5000) {
-          return { interval, text: '收到 Idle(0) 时，距上次处理稳定空闲未超过 5 秒。旧版暂时保留 15 秒，等待稳定空闲通知。' };
+          return { interval, text: '本例在 +780 ms 回到 Idle。距最近的 Busy 已有 580 ms，但上次稳定空闲距今只有 2.78 秒，继续等待稳定空闲通知。' };
         }
         lastStable = time;
-        const request = time - lastRequest > 10000;
-        if (request) lastRequest = time;
+        const request = time - lastGcRecord > 10000;
+        if (request) lastGcRecord = time;
         const timing = signal === 'Idle'
           ? '这次忙了 ' + busyAge + ' ms，距上次稳定空闲已超过 5 秒。普通 Idle 即可提前恢复到 10 秒。'
           : '连续空闲 300 ms 后上报 IdleStable(2)，' + (interval === 15 ? '定时间隔恢复到 10 秒。' : '定时间隔已提前恢复。');
-        interval = 10;
-        const result = request ? '距上次调度超过 10 秒，可按堆状态选择回收方式。' : '未达到再次主动回收的时间条件。';
-        return { interval, text: timing + result, request };
+        const write = interval === saved ? '再次写入 ' + saved + ' s' : '恢复到 ' + saved + ' s';
+        interval = saved;
+        const result = request ? '距最近 GC 记录超过 10 秒，随后可提交回收请求。' : '本次未请求回收。';
+        return { interval, text: timing + result, write, request };
       });
     }
 
@@ -750,6 +838,12 @@ suspend fun sampleAfterMemoryWarning() {
       });
       $('phase-title').textContent = phases[selected].label + ' · ' + entry.interval + ' s';
       $('phase-description').textContent = entry.text;
+      $('trace-facts').hidden = strategy !== 'smartgc';
+      $('trace-input').textContent = selected === 0 ? '等待状态变化' : signals[phases[selected].signal];
+      $('trace-write').textContent = entry.write || '不改写，保持 ' + entry.interval + ' s';
+      $('trace-write').classList.toggle('changed', Boolean(entry.write));
+      $('trace-request').textContent = entry.request ? '满足条件，调用 schedule()' : '未调用 schedule()';
+      $('trace-request').classList.toggle('changed', Boolean(entry.request));
       if (overview) return;
 
       $('position').textContent = '第 ' + (step + 1) + ' / ' + phases.length + ' 阶段 · ' + timeLabel(step);
@@ -1311,7 +1405,8 @@ suspend fun sampleAfterMemoryWarning() {
 
     function showPage() {
       const key = location.hash.slice(1);
-      const anchor = key === 'evidence' || key === 'cpf';
+      const target = $(key);
+      const anchor = ['versions', 'call-chain', 'evidence', 'cpf'].includes(key) || target?.matches('#call-chain details');
       view = key === 'cpf' ? 'recipes' : ['sim', 'apis', 'recipes'].includes(key) ? key : 'arch';
       all('[data-view]').forEach(section => {
         section.hidden = !section.dataset.view.split(' ').includes(view);
@@ -1322,12 +1417,15 @@ suspend fun sampleAfterMemoryWarning() {
       });
       if (view === 'arch' || view === 'sim') renderChart();
       document.title = 'ByteKMP SmartGC · ' + document.querySelector('nav [aria-current]').textContent;
-      if (anchor) $(key).scrollIntoView();
-      else window.scrollTo(0, 0);
+      if (anchor && target) {
+        if (target.tagName === 'DETAILS') target.open = true;
+        target.scrollIntoView({ block: 'start' });
+      } else window.scrollTo(0, 0);
     }
     all('a[href^="#"]').forEach(link => link.addEventListener('click', () => {
       if (location.hash === link.hash) showPage();
     }));
+    if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
     window.addEventListener('hashchange', showPage);
     showPage();
   </script>
